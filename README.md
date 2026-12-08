@@ -2,7 +2,7 @@
 
 Mod cooperativo para **Arizona Sunshine Remake** no Meta Quest e no PC. O menu inclui as 18 fases da campanha, de **Dead Man** e de **The Damned**, opções de dificuldade, **Continuar** e salas para até quatro jogadores.
 
-A edição Quest deste repositório é compatível com a versão **1.2676.85461** do jogo, Android ARM64, em APK único. O instalador verifica a compilação antes de gerar o arquivo. Use a sua própria cópia do jogo. O repositório distribui o código do mod e o instalador. O APK é montado no seu computador.
+A edição Quest deste repositório suporta as versões **1.2676.85461** e **1.1.87484** do jogo, Android ARM64, em APK único. O instalador verifica a compilação antes de gerar o arquivo. Use a sua própria cópia do jogo. O repositório distribui o código do mod e o instalador. O APK é montado no seu computador.
 
 ## Instalação no Quest
 
@@ -32,7 +32,7 @@ O Android exige a mesma assinatura para atualizar um aplicativo instalado. Na pr
 
 O instalador renomeia temporariamente a pasta OBB, quando presente, antes de desinstalar o APK original. Ele restaura o nome da pasta depois de instalar o APK com o mod ou de tentar reinstalar o original em caso de falha.
 
-Se o Quest já tiver um APK com `versionCode` maior que o da cópia original guardada, o instalador informa as duas versões antes de montar o mod. A versão do jogo suportada por esta edição é a **1.2676.85461**.
+O instalador guarda uma cópia original para cada versão suportada. Se você indicar um APK original com `versionCode` menor que o do jogo instalado, o instalador informa as duas versões antes de montar o mod.
 
 Quando o terminal mostrar **Instalação concluída**, abra **Arizona Sunshine Remake** no Quest pela biblioteca ou em **Fontes desconhecidas**. O mod inicia junto com o jogo e aparece como **Multiplayer mod** no painel à direita. O computador pode ser desconectado após a instalação.
 

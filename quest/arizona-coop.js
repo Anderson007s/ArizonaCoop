@@ -1,16 +1,26 @@
 'use strict';
 
-// Only for the arm64 build below. RVAs are virtual addresses, not ELF offsets.
-const BUILD_ID = '26c79fb5536e6ae43d4bb09cd6fa44f9a847bd89';
-const GAME = {
-    startServer: 0x34bc984,
-    startServerFromPeerToPeer: 0x34bdf4c,
-    nextScene: 0x2268534,
-    nextSceneFromParty: 0x226bc98,
-    createClient: 0x2266ee4,
-    createClientFromConnect: 0x226756c,
-    clientConfiguration: 0x68,
-};
+// ARM64 virtual addresses for each verified libil2cpp.so build.
+const GAME_BUILDS = new Map([
+    ['26c79fb5536e6ae43d4bb09cd6fa44f9a847bd89', {
+        startServer: 0x34bc984,
+        startServerFromPeerToPeer: 0x34bdf4c,
+        nextScene: 0x2268534,
+        nextSceneFromParty: 0x226bc98,
+        createClient: 0x2266ee4,
+        createClientFromConnect: 0x226756c,
+        clientConfiguration: 0x68,
+    }],
+    ['1e8c8bd5bb53d902fa6eacda4861b195f50eea80', {
+        startServer: 0x34fd41c,
+        startServerFromPeerToPeer: 0x34fee3c,
+        nextScene: 0x228292c,
+        nextSceneFromParty: 0x22864c8,
+        createClient: 0x2280e2c,
+        createClientFromConnect: 0x22816c8,
+        clientConfiguration: 0x68,
+    }],
+]);
 
 const FIRST_CAMPAIGN_SCENE = '01_Base';
 const ROOM_CAPACITY = 4;
@@ -229,7 +239,9 @@ function observeHostSockets(port, ready = () => {}) {
 }
 
 function install(module, config) {
-    if (readBuildId(module) !== BUILD_ID) throw new Error('Unsupported libil2cpp.so Build ID');
+    const buildId = readBuildId(module);
+    const game = GAME_BUILDS.get(buildId);
+    if (!game) throw new Error('Unsupported libil2cpp.so Build ID: ' + buildId);
     const api = managedApi(module);
     const port = Memory.alloc(2);
     port.writeU16(config.port);
@@ -239,8 +251,8 @@ function install(module, config) {
     capacity.writeS32(ROOM_CAPACITY);
 
     if (config.mode === 'host' || config.mode === 'menu') {
-        const caller = requireCall(module, GAME.startServerFromPeerToPeer, GAME.startServer);
-        hook(module.base.add(GAME.startServer), (returnAddress, args) => {
+        const caller = requireCall(module, game.startServerFromPeerToPeer, game.startServer);
+        hook(module.base.add(game.startServer), (returnAddress, args) => {
             if (args[1].isNull()) return;
             if (config.mode === 'menu' ? !config.hosting : !returnAddress.equals(caller)) return;
             const configuration = args[1];
@@ -430,8 +442,8 @@ function install(module, config) {
         listeners.push({detach() { Interceptor.revert(method); rttCallback = undefined; }});
     }
 
-    const partyCaller = requireCall(module, GAME.nextSceneFromParty, GAME.nextScene);
-    const connectCaller = requireCall(module, GAME.createClientFromConnect, GAME.createClient);
+    const partyCaller = requireCall(module, game.nextSceneFromParty, game.nextScene);
+    const connectCaller = requireCall(module, game.createClientFromConnect, game.createClient);
     let pending = 0;
     let expires = 0;
     clearPending = () => {
@@ -440,7 +452,7 @@ function install(module, config) {
         expires = 0;
     };
 
-    hook(module.base.add(GAME.nextScene), (returnAddress, args) => {
+    hook(module.base.add(game.nextScene), (returnAddress, args) => {
         if (!returnAddress.equals(partyCaller) || args[0].isNull()) return;
         clearPending();
         pending = api.root(args[0], 0);
@@ -449,7 +461,7 @@ function install(module, config) {
         log('party scene transition received; waiting for gameplay client');
     });
 
-    hook(module.base.add(GAME.createClient), (returnAddress, args) => {
+    hook(module.base.add(game.createClient), (returnAddress, args) => {
         if (!config.host || (config.campaign && !campaignRequested)) return;
         if (pending && Date.now() > expires) clearPending();
         if (!config.directSession && (!pending || !returnAddress.equals(connectCaller) ||
@@ -457,7 +469,7 @@ function install(module, config) {
         clearPending();
         const helper = args[1];
         if (helper.isNull()) throw new Error('Missing gameplay connection helper');
-        const slot = helper.add(GAME.clientConfiguration);
+        const slot = helper.add(game.clientConfiguration);
         const original = slot.readPointer();
         if (original.isNull()) throw new Error('Missing gameplay client configuration');
         const klass = api.getClass(original);

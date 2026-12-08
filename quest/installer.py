@@ -21,8 +21,10 @@ ROOT = Path(__file__).resolve().parent
 PACKAGE = "com.vertigogames.azs1hd"
 OBB_ROOT = "/sdcard/Android/obb"
 OBB_BACKUP = PACKAGE + ".arizona-coop-backup"
-GAME_VERSION = "1.2676.85461"
-GAME_BUILD_ID = "26c79fb5536e6ae43d4bb09cd6fa44f9a847bd89"
+GAME_BUILDS = {
+    6619: ("1.2676.85461", "26c79fb5536e6ae43d4bb09cd6fa44f9a847bd89"),
+    112989: ("1.1.87484", "1e8c8bd5bb53d902fa6eacda4861b195f50eea80"),
+}
 NATIVE_GAME = "lib/arm64-v8a/libil2cpp.so"
 ASSETS = "assets/arizona_coop/"
 FRIDA = "16.7.13"
@@ -122,10 +124,21 @@ def game_build_id(stream):
     raise RuntimeError("Build ID do jogo não encontrado.")
 
 
-def check_game(apk, aapt):
+def apk_version(apk, aapt):
     metadata = execute(aapt, "dump", "badging", apk, capture=True)
-    if f"package: name='{PACKAGE}'" not in metadata:
+    package = re.search(r"^package: name='([^']+)'\s+versionCode='(\d+)'\s+versionName='([^']*)'",
+                        metadata, re.MULTILINE)
+    if not package or package[1] != PACKAGE:
         raise RuntimeError(f"Selecione o APK de {PACKAGE}.")
+    return int(package[2]), package[3]
+
+
+def supported_versions():
+    return ", ".join(version for version, _ in GAME_BUILDS.values())
+
+
+def check_game(apk, aapt):
+    code, version = apk_version(apk, aapt)
     with zipfile.ZipFile(apk) as archive:
         if any(name.startswith(ASSETS) for name in archive.namelist()):
             raise RuntimeError("Use o APK original guardado antes da instalação do mod.")
@@ -133,8 +146,10 @@ def check_game(apk, aapt):
             raise RuntimeError("O pacote não inclui o jogo ARM64 neste APK. A instalação dividida não é suportada.")
         with archive.open(NATIVE_GAME) as stream:
             build = game_build_id(stream)
-    if build != GAME_BUILD_ID or f"versionName='{GAME_VERSION}'" not in metadata:
-        raise RuntimeError(f"Esta edição do mod é compatível com o jogo {GAME_VERSION}; build encontrada: {build}.")
+    if GAME_BUILDS.get(code) != (version, build):
+        raise RuntimeError(f"Versões do jogo suportadas: {supported_versions()}. "
+                           f"APK encontrado: {version} (versionCode {code}, Build ID {build}).")
+    return code
 
 
 def frida_gadget(override):
@@ -490,41 +505,68 @@ def auto_install(args):
     print("Instalação concluída. Abra Arizona Sunshine Remake no Quest.")
 
 
-def check_install_version(adb, original, aapt):
+def installed_version_code(adb):
     packages = execute(*adb, "shell", "pm", "list", "packages", "--show-versioncode", PACKAGE, capture=True)
     installed = re.search(rf"^package:{re.escape(PACKAGE)}\s+versionCode:(\d+)\s*$", packages, re.MULTILINE)
-    if not installed:
-        return
+    return int(installed[1]) if installed else None
 
-    metadata = execute(aapt, "dump", "badging", original, capture=True)
-    source = re.search(r"^package: .*?\bversionCode='(\d+)'\s+versionName='([^']*)'", metadata, re.MULTILINE)
-    if not source:
-        raise RuntimeError(f"Não foi possível identificar a versão no APK original: {original}.")
-    if int(source[1]) >= int(installed[1]):
-        return
 
+def installed_version_label(adb, code):
     details = execute(*adb, "shell", "dumpsys", "package", PACKAGE, capture=True)
     version = re.search(r"^\s*versionName=(.+)$", details, re.MULTILINE)
-    installed_name = f"{version[1].strip()} " if version else ""
-    raise RuntimeError(
-        f"O Quest tem a versão {installed_name}(versionCode {installed[1]}). "
-        f"O APK original selecionado é da versão {source[2]} (versionCode {source[1]}). "
-        "O Android bloqueia a instalação de um APK com versionCode menor. "
-        f"Esta edição do mod suporta o jogo {GAME_VERSION}."
-    )
+    prefix = f"{version[1].strip()} " if version else ""
+    return f"{prefix}(versionCode {code})"
+
+
+def original_backup(backup_dir, code):
+    name = "jogo-original.apk" if code == 6619 else f"jogo-original-{code}.apk"
+    return backup_dir / name
+
+
+def select_original(args, adb, aapt, backup_dir, directory):
+    installed = installed_version_code(adb)
+    if args.original:
+        original = require(args.original)
+        code, version = apk_version(original, aapt)
+        if installed is not None and code < installed:
+            raise RuntimeError(
+                f"O Quest tem a versão {installed_version_label(adb, installed)}. "
+                f"O APK original selecionado é da versão {version} (versionCode {code}). "
+                "O Android bloqueia a instalação de um APK com versionCode menor."
+            )
+        return original
+
+    if installed is None:
+        originals = [original_backup(backup_dir, code) for code in GAME_BUILDS]
+        available = [original for original in originals if original.is_file()]
+        if len(available) == 1:
+            return available[0]
+        if available:
+            choices = "\n".join(str(original) for original in available)
+            raise RuntimeError("O jogo não está instalado e há cópias de mais de uma versão. "
+                               f"Informe o APK original correto com --original.\n{choices}")
+        raise RuntimeError("Instale o jogo original no Quest ou informe um APK original com --original.")
+
+    if installed not in GAME_BUILDS:
+        raise RuntimeError(f"O Quest tem a versão {installed_version_label(adb, installed)}. "
+                           f"Versões do jogo suportadas: {supported_versions()}.")
+
+    original = original_backup(backup_dir, installed)
+    if not original.exists():
+        pulled = directory / "jogo-original.apk"
+        print(f"Guardando o APK original da versão {GAME_BUILDS[installed][0]}.", flush=True)
+        extract_apk(adb, pulled)
+        if check_game(pulled, aapt) != installed:
+            raise RuntimeError("O jogo instalado mudou durante a extração. Execute o instalador novamente.")
+        pulled.rename(original)
+        print(f"Cópia local guardada em {original}.", flush=True)
+    return original
 
 
 def install_on_quest(args, adb, aapt, backup_dir):
     with tempfile.TemporaryDirectory(prefix="instalacao-", dir=backup_dir) as temp:
         directory = Path(temp)
-        original = args.original or backup_dir / "jogo-original.apk"
-        if not args.original and not original.exists():
-            pulled = directory / "jogo-original.apk"
-            extract_apk(adb, pulled)
-            check_game(pulled, aapt)
-            pulled.rename(original)
-            print(f"Cópia local guardada em {original}.", flush=True)
-        check_install_version(adb, require(original), aapt)
+        original = select_original(args, adb, aapt, backup_dir, directory)
         patched = directory / "ArizonaCoop-Quest.apk"
         args.apk, args.output = original, patched
         build(args)

@@ -26,9 +26,9 @@ const FIRST_CAMPAIGN_SCENE = '01_Base';
 const ROOM_CAPACITY = 4;
 const validSceneToken = scene => /^[A-Za-z0-9_]{1,64}$/.test(scene);
 const listeners = [];
-let observer;
 let scheduled;
 let clearPending = () => {};
+let closeIl2Cpp = () => {};
 let active = false;
 let log = (message) => console.log('[ArizonaCoop] ' + message);
 
@@ -238,10 +238,7 @@ function observeHostSockets(port, ready = () => {}) {
     }));
 }
 
-function install(module, config) {
-    const buildId = readBuildId(module);
-    const game = GAME_BUILDS.get(buildId);
-    if (!game) throw new Error('Unsupported libil2cpp.so Build ID: ' + buildId);
+function install(module, game, config) {
     const api = managedApi(module);
     const port = Memory.alloc(2);
     port.writeU16(config.port);
@@ -1526,12 +1523,13 @@ function options(parameters) {
 function withInitializedDomain(module, run) {
     const native = (name, result, args) =>
         new NativeFunction(module.getExportByName('il2cpp_' + name), result, args);
-    const domain = native('domain_get', 'pointer', [])();
-    if (domain.isNull()) return false;
     const count = Memory.alloc(Process.pointerSize);
     count.writeU64(0);
-    const assemblies = native('domain_get_assemblies', 'pointer', ['pointer', 'pointer'])(domain, count);
+    // Both supported builds ignore the domain parameter and read the loaded assembly list.
+    const assemblies = native('domain_get_assemblies', 'pointer', ['pointer', 'pointer'])(ptr(0), count);
     if (assemblies.isNull() || count.readU64().compare(0) === 0) return false;
+    const domain = native('domain_get', 'pointer', [])();
+    if (domain.isNull()) return false;
     const current = native('thread_current', 'pointer', [])();
     const attached = current.isNull() ? native('thread_attach', 'pointer', ['pointer'])(domain) : current;
     if (attached.isNull()) return false;
@@ -1542,14 +1540,52 @@ function withInitializedDomain(module, run) {
     return true;
 }
 
+function findAndroidIl2Cpp() {
+    const libc = Process.getModuleByName('libc.so');
+    const libdl = Process.getModuleByName('libdl.so');
+    const iterate = new NativeFunction(libc.getExportByName('dl_iterate_phdr'), 'int', ['pointer', 'pointer']);
+    const open = new NativeFunction(libdl.getExportByName('dlopen'), 'pointer', ['pointer', 'int']);
+    const symbol = new NativeFunction(libdl.getExportByName('dlsym'), 'pointer', ['pointer', 'pointer']);
+    const close = new NativeFunction(libdl.getExportByName('dlclose'), 'int', ['pointer']);
+    let module;
+    const visitor = new NativeCallback(info => {
+        const name = info.add(8).readPointer();
+        const path = name.isNull() ? '' : name.readCString();
+        if (!path.endsWith('/libil2cpp.so')) return 0;
+        // dl_phdr_info and ELF64 program headers on Android ARM64.
+        const headers = info.add(16).readPointer();
+        const count = info.add(24).readU16();
+        let size = 0;
+        for (let index = 0; index < count; index++) {
+            const header = headers.add(index * 56);
+            if (header.readU32() === 1) {
+                size = Math.max(size, header.add(16).readU64().toNumber() + header.add(40).readU64().toNumber());
+            }
+        }
+        module = { base: info.readPointer(), path, size };
+        return 1;
+    }, 'int', ['pointer', 'ulong', 'pointer']);
+    iterate(visitor, ptr(0));
+    if (!module) return null;
+    const handle = open(Memory.allocUtf8String(module.path), 0x6); // RTLD_NOLOAD | RTLD_NOW
+    if (handle.isNull()) return null;
+    closeIl2Cpp = () => close(handle);
+    module.getExportByName = name => {
+        const address = symbol(handle, Memory.allocUtf8String(name));
+        if (address.isNull()) throw new Error('Missing IL2CPP export ' + name);
+        return address;
+    };
+    return module;
+}
+
 function unload() {
-    if (observer) observer.detach();
-    observer = undefined;
     if (scheduled !== undefined) clearTimeout(scheduled);
     scheduled = undefined;
     while (listeners.length) listeners.pop().detach();
     clearPending();
     clearPending = () => {};
+    closeIl2Cpp();
+    closeIl2Cpp = () => {};
     active = false;
 }
 
@@ -1569,42 +1605,55 @@ rpc.exports = {
         }
         active = true;
         log('Gadget script ' + stage + ' / ' + config.mode + '; waiting for IL2CPP');
-        try {
-            observer = Process.attachModuleObserver({
-                onAdded(module) {
-                    if (module.name !== 'libil2cpp.so' || listeners.length || scheduled !== undefined) return;
-                    // Unity may map libil2cpp before initializing its domain.
-                    const deadline = Date.now() + 120000;
-                    const attempt = () => {
-                        scheduled = undefined;
-                        const current = Process.findModuleByName('libil2cpp.so');
-                        if (!active || !current || !current.base.equals(module.base)) return;
-                        try {
-                            const run = () => install(current, config);
-                            if (config.mode === 'menu') {
-                                if (!withInitializedDomain(current, run)) {
-                                    scheduled = setTimeout(attempt, 300);
-                                    return;
-                                }
-                            } else run();
-                            log('Build ID verified; ' + config.mode + ' hooks installed');
-                        } catch (error) {
-                            while (listeners.length) listeners.pop().detach();
-                            if (config.mode === 'menu' && Date.now() < deadline &&
-                                /access violation|Assembly indisponivel/.test(error.message)) {
-                                scheduled = setTimeout(attempt, 150);
-                                return;
-                            }
-                            log('mod inactive: ' + (error.stack || error.message));
-                        }
-                    };
-                    scheduled = setTimeout(attempt, 0);
-                },
-            });
-        } catch (error) {
-            unload();
-            throw error;
+        const deadline = Date.now() + 120000;
+        let module;
+        let game;
+        let reportedError;
+        function retry(reason) {
+            if (Date.now() < deadline) scheduled = setTimeout(attempt, 150);
+            else log('mod inactive: ' + reason);
         }
+        function attempt() {
+            scheduled = undefined;
+            if (!active) return;
+            try {
+                if (!module) {
+                    module = Process.findModuleByName('libil2cpp.so') || findAndroidIl2Cpp();
+                    if (!module) {
+                        retry('libil2cpp.so not found');
+                        return;
+                    }
+                    log('IL2CPP detected: ' + module.path);
+                }
+                if (!game) {
+                    const buildId = readBuildId(module);
+                    game = GAME_BUILDS.get(buildId);
+                    if (!game) throw new Error('Unsupported libil2cpp.so Build ID: ' + buildId);
+                }
+                const run = () => install(module, game, config);
+                if (config.mode === 'menu') {
+                    if (!withInitializedDomain(module, run)) {
+                        retry('IL2CPP domain not initialized');
+                        return;
+                    }
+                } else run();
+                log('Build ID verified; ' + config.mode + ' hooks installed');
+            } catch (error) {
+                while (listeners.length) listeners.pop().detach();
+                if (config.mode === 'menu' && Date.now() < deadline &&
+                    /access violation|Assembly indisponivel/.test(error.message)) {
+                    if (reportedError !== error.message) {
+                        reportedError = error.message;
+                        log('Waiting for IL2CPP: ' + (error.stack || error.message));
+                    }
+                    retry(error.message);
+                    return;
+                }
+                log('mod inactive: ' + (error.stack || error.message));
+            }
+        }
+        // The game loads its libraries after the Gadget starts.
+        scheduled = setTimeout(attempt, 0);
     },
     dispose: unload,
 };

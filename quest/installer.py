@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import struct
 import subprocess
@@ -308,21 +309,29 @@ def adb_args(args):
     return [executable, "-s", args.serial] if args.serial else [executable]
 
 
-def extract(args):
-    destination = args.output.resolve()
-    if destination.exists():
-        raise RuntimeError("Escolha um arquivo de saída novo para a cópia do jogo.")
-    adb = adb_args(args)
+def installed_apk(adb):
     response = execute(*adb, "shell", "pm", "path", PACKAGE, capture=True)
     paths = [line.removeprefix("package:").strip() for line in response.splitlines() if line.startswith("package:")]
     if len(paths) != 1 or not paths[0].endswith("/base.apk"):
         raise RuntimeError("A extração requer o jogo instalado como um APK único.")
+    return paths[0]
+
+
+def extract_apk(adb, destination):
+    if destination.exists():
+        raise RuntimeError("Escolha um arquivo de saída novo para a cópia do jogo.")
+    path = installed_apk(adb)
     with tempfile.TemporaryDirectory(prefix="arizona-coop-", dir=destination.parent) as directory:
         pulled = Path(directory) / "base.apk"
-        execute(*adb, "pull", paths[0], pulled)
+        execute(*adb, "pull", path, pulled)
         if destination.exists():
             raise RuntimeError("Já existe um arquivo no caminho de saída.")
         pulled.replace(destination)
+
+
+def extract(args):
+    destination = args.output.resolve()
+    extract_apk(adb_args(args), destination)
     print(f"Cópia local guardada em {destination}.")
 
 
@@ -342,6 +351,105 @@ def install(args):
         raise
 
 
+def connected_quest(args):
+    adb = adb_args(args)[:1]
+    response = execute(*adb, "devices", capture=True)
+    devices = dict(line.split()[:2] for line in response.splitlines()[1:] if len(line.split()) >= 2)
+    if args.serial:
+        if devices.get(args.serial) == "device":
+            return args.serial
+    else:
+        online = [serial for serial, status in devices.items() if status == "device"]
+        if len(online) == 1:
+            return online[0]
+        if len(online) > 1:
+            raise RuntimeError("Há mais de um dispositivo conectado. Use --serial antes de auto.")
+    raise RuntimeError("Conecte o Quest e autorize a depuração no visor. Confira o dispositivo com adb devices.")
+
+
+def replace_store_copy(adb, original, patched):
+    print("A assinatura é diferente. Verificando o APK que está no Quest.", flush=True)
+    path = installed_apk(adb)
+    result = execute(*adb, "shell", "sha256sum " + shlex.quote(path), capture=True)
+    remote_digest = result.split(maxsplit=1)[0] if result.strip() else ""
+    digest = hashlib.sha256()
+    with original.open("rb") as backup:
+        for block in iter(lambda: backup.read(1024 * 1024), b""):
+            digest.update(block)
+    if remote_digest != digest.hexdigest():
+        raise RuntimeError("O APK instalado difere do original guardado. Se já usa o mod, use a chave da instalação anterior.")
+    print(f"APK guardado em {original}. A remoção do jogo pode apagar os saves locais.", flush=True)
+    if not sys.stdin.isatty() or input("Digite REMOVER para instalar o mod: ").strip() != "REMOVER":
+        raise RuntimeError("Instalação cancelada. A cópia instalada foi preservada.")
+    if installed_apk(adb) != path:
+        raise RuntimeError("O jogo instalado mudou durante a confirmação. Execute o instalador novamente.")
+
+    execute(*adb, "uninstall", PACKAGE)
+    try:
+        print(execute(*adb, "install", "-r", patched, capture=True).strip())
+    except (OSError, RuntimeError, KeyboardInterrupt) as error:
+        print("Falha ao instalar o mod. Tentando reinstalar o APK guardado.", file=sys.stderr, flush=True)
+        try:
+            execute(*adb, "install", "-r", original)
+        except (OSError, RuntimeError) as restore_error:
+            raise RuntimeError(f"Falha ao reinstalar o original. A cópia está em {original}.\n{restore_error}") from error
+        raise RuntimeError("A instalação do mod falhou. O APK original foi reinstalado.") from error
+
+
+def lock_installation(lock):
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        raise RuntimeError("Já existe uma instalação em andamento para este Quest.") from error
+
+
+def auto_install(args):
+    args.serial = connected_quest(args)
+    adb = adb_args(args)
+    sdk = sdk_root(args.sdk)
+    aapt = tool(newest(sdk / "build-tools"), "aapt")
+    device_id = hashlib.sha256(args.serial.encode()).hexdigest()[:24]
+    backup_dir = LOCAL / "originais" / device_id
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    with (backup_dir / "instalacao.lock").open("a+b") as lock:
+        lock_installation(lock)
+        install_on_quest(args, adb, aapt, backup_dir)
+    print("Instalação concluída. Abra Arizona Sunshine Remake no Quest.")
+
+
+def install_on_quest(args, adb, aapt, backup_dir):
+    with tempfile.TemporaryDirectory(prefix="instalacao-", dir=backup_dir) as temp:
+        directory = Path(temp)
+        original = args.original or backup_dir / "jogo-original.apk"
+        if not args.original and not original.exists():
+            pulled = directory / "jogo-original.apk"
+            extract_apk(adb, pulled)
+            check_game(pulled, aapt)
+            pulled.rename(original)
+            print(f"Cópia local guardada em {original}.", flush=True)
+        patched = directory / "ArizonaCoop-Quest.apk"
+        args.apk, args.output = original, patched
+        build(args)
+        try:
+            print(execute(*adb, "install", "-r", patched, capture=True).strip())
+        except RuntimeError as error:
+            if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" not in str(error):
+                raise
+            replace_store_copy(adb, original, patched)
+
+
+def add_signing_options(parser):
+    parser.add_argument("--gadget", type=Path, help="usar o arquivo .xz oficial já baixado")
+    parser.add_argument("--keystore", type=Path, help="usar a chave local de uma instalação anterior")
+    parser.add_argument("--password-file", type=Path)
+    parser.add_argument("--alias", default="arizona-coop")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, help="pasta do Android SDK")
@@ -349,16 +457,17 @@ def main():
     parser.add_argument("--serial", help="serial exibido por adb devices")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    auto = sub.add_parser("auto", help="guardar o original, montar e instalar o mod em um passo")
+    auto.add_argument("--original", type=Path, help="usar um APK original já salvo")
+    add_signing_options(auto)
+    auto.set_defaults(action=auto_install)
     pull = sub.add_parser("extract", help="copiar o APK do Quest para o computador")
     pull.add_argument("output", type=Path)
     pull.set_defaults(action=extract)
     make = sub.add_parser("build", help="gerar e assinar o APK modificado localmente")
     make.add_argument("apk", type=Path)
     make.add_argument("output", type=Path)
-    make.add_argument("--gadget", type=Path, help="usar o arquivo .xz oficial já baixado")
-    make.add_argument("--keystore", type=Path, help="usar a chave local de uma instalação anterior")
-    make.add_argument("--password-file", type=Path)
-    make.add_argument("--alias", default="arizona-coop")
+    add_signing_options(make)
     make.set_defaults(action=build)
     push = sub.add_parser("install", help="instalar o APK ou atualizar com a mesma assinatura")
     push.add_argument("apk", type=Path)
@@ -367,7 +476,7 @@ def main():
     args = parser.parse_args()
     try:
         args.action(args)
-    except (OSError, RuntimeError, ValueError, struct.error, zipfile.BadZipFile) as error:
+    except (OSError, RuntimeError, ValueError, EOFError, struct.error, zipfile.BadZipFile) as error:
         print(f"Erro: {error}", file=sys.stderr)
         return 1
     return 0

@@ -8,27 +8,25 @@ A edição Quest deste repositório é compatível com a versão **1.2676.85461*
 
 Você precisa de Python 3.10+, JDK 17+, Android SDK Platform-Tools, Android SDK Command-line Tools (latest), uma plataforma Android 32 ou mais recente e Build-Tools 35 ou mais recente. O instalador procura o SDK nos locais padrão e em `ANDROID_HOME`. Se necessário, passe `--sdk "caminho do SDK"` antes do comando. [Android Studio e SDK](https://developer.android.com/studio) · [Modo desenvolvedor e depuração USB no Quest](https://developers.meta.com/vr/documentation/android-apps/enable-developer-mode/)
 
-Baixe o código do repositório, abra um terminal na pasta de extração e conecte o Quest autorizado por USB. No Windows, use `py -3`. No Linux ou macOS, troque por `python3`.
+Baixe e extraia o código do repositório. Conecte o Quest por USB e autorize a depuração no visor. No Windows, abra `Instalar-no-Quest.cmd`. Você também pode abrir um terminal na pasta extraída e rodar o comando abaixo. No Linux ou macOS, troque `py -3` por `python3`.
 
 ```powershell
-py -3 quest/installer.py extract jogo-original.apk
-py -3 quest/installer.py build jogo-original.apk ArizonaCoop-Quest.apk
-py -3 quest/installer.py install ArizonaCoop-Quest.apk
+py -3 quest/installer.py auto
 ```
 
-Se você já guardou seu APK original, pule `extract` e informe esse arquivo ao comando `build`. O instalador baixa e verifica o Frida Gadget 16.7.13. Em um computador sem internet, você pode passar o arquivo oficial `.so.xz` ao `build` com `--gadget`. [Frida Gadget](https://frida.re/docs/gadget/) · [Download oficial 16.7.13](https://github.com/frida/frida/releases/tag/16.7.13)
+O instalador extrai e verifica o APK original, guarda uma cópia no seu perfil, monta a versão com o mod e instala pelo ADB. Se você já guardou o APK original, informe `auto --original jogo-original.apk`. O instalador baixa e verifica o Frida Gadget 16.7.13. Em um computador sem internet, passe o arquivo oficial `.so.xz` com `--gadget`. [Frida Gadget](https://frida.re/docs/gadget/) · [Download oficial 16.7.13](https://github.com/frida/frida/releases/tag/16.7.13)
 
 ### Primeira instalação e saves
 
-O Android exige a mesma assinatura para atualizar um aplicativo instalado. O APK com mod usa uma chave local, diferente da versão da loja. Se o Quest recusar a instalação por assinatura incompatível, o jogo instalado é preservado. Para instalar a cópia modificada, guarde o APK original e verifique se consegue restaurar seus saves antes de remover a versão instalada. A desinstalação pode apagar os saves locais. A restauração do backup em nuvem na cópia assinada pelo instalador ainda não foi confirmada. [Assinatura de aplicativos Android](https://developer.android.com/studio/publish/app-signing#considerations) · [Backup em nuvem do Meta Quest](https://www.meta.com/help/quest/399621398228171/)
+O Android exige a mesma assinatura para atualizar um aplicativo instalado. Na primeira instalação, o APK com mod tem uma assinatura diferente da versão da loja. O instalador confere se o jogo instalado é idêntico ao APK original guardado e pede que você digite `REMOVER` antes de desinstalá-lo. A desinstalação pode apagar os saves locais. Verifique se consegue restaurá-los antes de confirmar. A restauração do backup em nuvem na cópia assinada pelo instalador ainda não foi confirmada. [Assinatura de aplicativos Android](https://developer.android.com/studio/publish/app-signing#considerations) · [Backup em nuvem do Meta Quest](https://www.meta.com/help/quest/399621398228171/)
 
 Quando a instalação terminar, abra **Arizona Sunshine Remake** no Quest pela biblioteca ou em **Fontes desconhecidas**. O mod inicia junto com o jogo e aparece como **Multiplayer mod** no painel à direita. O computador pode ser desconectado após a instalação.
 
 ### Atualização do mod
 
-Guarde o **APK original** e os arquivos `quest-signing.p12` e `quest-signing.pass` da pasta `.arizona-coop` no seu perfil. Em uma nova versão do mod, rode `build` com o APK original e instale normalmente. Usar a mesma chave permite atualizar sem desinstalar sua cópia modificada.
+Guarde a pasta `.arizona-coop` no seu perfil. Ela contém a chave local e os APKs originais salvos por dispositivo. Para atualizar, execute o instalador da nova versão no mesmo computador. Usar a mesma chave permite atualizar sem desinstalar sua cópia modificada. Se você estiver usando o APK original de outro local, passe `--original` novamente.
 
-Se houver mais de um headset conectado, use `--serial SERIAL` antes de `extract` ou `install`. Consulte `py -3 quest/installer.py --help` para os parâmetros.
+Se houver mais de um dispositivo conectado, use `py -3 quest/installer.py --serial SERIAL auto`, com o serial listado por `adb devices`. Os comandos `extract`, `build` e `install` continuam disponíveis para executar as etapas separadamente.
 
 ## Jogar com Quest ou PC
 

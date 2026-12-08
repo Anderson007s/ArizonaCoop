@@ -32,6 +32,8 @@ O Android exige a mesma assinatura para atualizar um aplicativo instalado. Na pr
 
 O instalador renomeia temporariamente a pasta OBB, quando presente, antes de desinstalar o APK original. Ele restaura o nome da pasta depois de instalar o APK com o mod ou de tentar reinstalar o original em caso de falha.
 
+Se o Quest já tiver um APK com `versionCode` maior que o da cópia original guardada, o instalador informa as duas versões antes de montar o mod. A versão do jogo suportada por esta edição é a **1.2676.85461**.
+
 Quando o terminal mostrar **Instalação concluída**, abra **Arizona Sunshine Remake** no Quest pela biblioteca ou em **Fontes desconhecidas**. O mod inicia junto com o jogo e aparece como **Multiplayer mod** no painel à direita. O computador pode ser desconectado após a instalação.
 
 ### Atualização do mod

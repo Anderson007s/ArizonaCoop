@@ -176,7 +176,8 @@ def dex_tools(sdk, build_tools, temp):
     android_jar = require(newest(sdk / "platforms", "android-") / "android.jar")
     bootstrap_classes = temp / "bootstrap-classes"
     bootstrap_classes.mkdir()
-    execute(java_tool("javac"), "-encoding", "UTF-8", "--release", "8", "-cp", android_jar, "-d", bootstrap_classes, BOOTSTRAP)
+    execute(java_tool("javac"), "-encoding", "UTF-8", "--release", "8", "-Xlint:-options",
+            "-cp", android_jar, "-d", bootstrap_classes, BOOTSTRAP)
     bootstrap_dex = temp / "bootstrap"
     bootstrap_dex.mkdir()
     compiled = require(bootstrap_classes / "mod/arizonacoop/Bootstrap.class")
@@ -489,6 +490,30 @@ def auto_install(args):
     print("Instalação concluída. Abra Arizona Sunshine Remake no Quest.")
 
 
+def check_install_version(adb, original, aapt):
+    packages = execute(*adb, "shell", "pm", "list", "packages", "--show-versioncode", PACKAGE, capture=True)
+    installed = re.search(rf"^package:{re.escape(PACKAGE)}\s+versionCode:(\d+)\s*$", packages, re.MULTILINE)
+    if not installed:
+        return
+
+    metadata = execute(aapt, "dump", "badging", original, capture=True)
+    source = re.search(r"^package: .*?\bversionCode='(\d+)'\s+versionName='([^']*)'", metadata, re.MULTILINE)
+    if not source:
+        raise RuntimeError(f"Não foi possível identificar a versão no APK original: {original}.")
+    if int(source[1]) >= int(installed[1]):
+        return
+
+    details = execute(*adb, "shell", "dumpsys", "package", PACKAGE, capture=True)
+    version = re.search(r"^\s*versionName=(.+)$", details, re.MULTILINE)
+    installed_name = f"{version[1].strip()} " if version else ""
+    raise RuntimeError(
+        f"O Quest tem a versão {installed_name}(versionCode {installed[1]}). "
+        f"O APK original selecionado é da versão {source[2]} (versionCode {source[1]}). "
+        "O Android bloqueia a instalação de um APK com versionCode menor. "
+        f"Esta edição do mod suporta o jogo {GAME_VERSION}."
+    )
+
+
 def install_on_quest(args, adb, aapt, backup_dir):
     with tempfile.TemporaryDirectory(prefix="instalacao-", dir=backup_dir) as temp:
         directory = Path(temp)
@@ -499,6 +524,7 @@ def install_on_quest(args, adb, aapt, backup_dir):
             check_game(pulled, aapt)
             pulled.rename(original)
             print(f"Cópia local guardada em {original}.", flush=True)
+        check_install_version(adb, require(original), aapt)
         patched = directory / "ArizonaCoop-Quest.apk"
         args.apk, args.output = original, patched
         build(args)

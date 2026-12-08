@@ -1,0 +1,24 @@
+# Multiplayer do Arizona Sunshine Remake
+
+Cada sala comporta de dois a quatro jogadores, contando o anfitrião. Escolha **Arizona Sunshine**, **Dead Man** ou **The Damned** no seletor do mod. Qualquer fase disponível na instalação pode ser selecionada. **Continuar** usa o último save da campanha ou DLC selecionada no aparelho do anfitrião. Para uma nova partida, escolha a fase e uma das quatro dificuldades. Os convidados recebem a fase escolhida quando o servidor inicia.
+
+## Quest com Quest
+
+1. Instale o mod uma vez em cada Quest seguindo o [guia de instalação](README.md#instalação-no-quest). O mod abre junto com o jogo.
+2. No Quest anfitrião, abra **Iniciar → Campanha** e selecione **Multiplayer mod** no painel à direita. Troque a campanha ou DLC no botão com o nome do conteúdo. Escolha **Continuar** ou uma fase e a dificuldade. Em seguida, escolha o endereço de rede e selecione **Abrir sala**. Use o laser e o gatilho ou navegue com o analógico e confirme com **A**.
+3. No outro Quest, selecione **Entrar em uma sala**. Digite os 16 dígitos do código apontando o controle e apertando o gatilho nas teclas do painel e selecione **Entrar**.
+4. Quando todos os convidados estiverem na sala, o anfitrião seleciona **Iniciar campanha**. A sala pode começar com um, dois ou três convidados. Todos carregam a fase assim que o servidor estiver pronto.
+
+## PC com Quest
+
+No Windows, execute `pc/Jogar.ps1 -Game <pasta-do-jogo>`. Na janela do jogo, pressione **F8**, escolha o endereço de rede e clique em **Multiplayer mod**. Escolha a fase e a dificuldade ou **Continuar**, que usa a dificuldade do save. Compartilhe o código com o Quest. Quando todos os convidados estiverem na sala, clique em **Iniciar campanha**.
+
+Para entrar no PC em uma sala criada no Quest, abra **Multiplayer mod** com **F8**, digite o código e clique em **Entrar na sala**. Também é possível iniciar pelo PowerShell com `pc/Jogar.ps1 -Game <pasta-do-jogo> -Codigo <código>`. O Quest anfitrião inicia a campanha. Se o PC precisar reiniciar depois que o Quest já iniciou a fase, use `Jogar.ps1 -QuestIP <IPv4-do-Quest> -RetomarPartida` enquanto a partida da Fase 1 continuar aberta. Atualize o mod em todos os aparelhos para outras fases, DLCs e grupos com mais de dois jogadores.
+
+## Redes diferentes
+
+Conecte os dois aparelhos à mesma rede Tailscale e escolha o endereço `100.x.x.x` ao criar a sala. No Quest, use o aplicativo Android do Tailscale. Se o endereço Tailscale do Quest não aparecer, confira se o Tailscale está conectado antes de abrir o jogo. Na mesma LAN, escolha o IPv4 local do anfitrião. [Instalação do Tailscale no Android](https://tailscale.com/docs/install/android)
+
+O lobby usa TCP 12371. A campanha usa TCP e UDP 12370 por padrão. Para redes diferentes, permita essas portas pela política do Tailscale e, se o anfitrião for Windows, pelo firewall do PC. O Tailscale pode encaminhar o tráfego por relay quando a conexão direta entre as redes falhar. [Conexões do Tailscale](https://tailscale.com/docs/reference/connection-types)
+
+`pc/Build.ps1 -Game <pasta-do-jogo>` compila e instala o plugin do PC.

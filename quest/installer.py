@@ -1,0 +1,377 @@
+"""Build and install the Quest mod using a locally supplied game APK."""
+
+import argparse
+import hashlib
+import json
+import lzma
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import urllib.request
+import zipfile
+
+ROOT = Path(__file__).resolve().parent
+PACKAGE = "com.vertigogames.azs1hd"
+GAME_VERSION = "1.2676.85461"
+GAME_BUILD_ID = "26c79fb5536e6ae43d4bb09cd6fa44f9a847bd89"
+NATIVE_GAME = "lib/arm64-v8a/libil2cpp.so"
+ASSETS = "assets/arizona_coop/"
+FRIDA = "16.7.13"
+GADGET_NAME = f"frida-gadget-{FRIDA}-android-arm64.so.xz"
+GADGET_URL = f"https://github.com/frida/frida/releases/download/{FRIDA}/{GADGET_NAME}"
+GADGET_SHA = "7e10026834fd5b9a9edacbd60bebed626c2bb9a106fda7d89527fc7a6fd29081"
+BOOTSTRAP = ROOT / "Bootstrap.java"
+LOCAL = Path.home() / ".arizona-coop"
+DEX_NAME = re.compile(r"classes(?:[2-9]|[1-9][0-9]+)?\.dex")
+SIGNATURE = re.compile(r"META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))", re.IGNORECASE)
+
+
+def execute(*args, capture=False):
+    result = subprocess.run(
+        [os.fspath(arg) for arg in args],
+        check=False,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.STDOUT if capture else None,
+    )
+    if result.returncode:
+        detail = f"\n{result.stdout.strip()}" if result.stdout else ""
+        raise RuntimeError(f"{Path(args[0]).name} saiu com código {result.returncode}.{detail}")
+    return result.stdout if capture else None
+
+
+def require(path):
+    if not path.is_file():
+        raise RuntimeError(f"Arquivo necessário não encontrado: {path}")
+    return path
+
+
+def tool(directory, name):
+    return require(directory / (name + (".exe" if os.name == "nt" else "")))
+
+
+def sdk_root(explicit):
+    candidates = [
+        explicit, os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT"),
+        Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Android" / "Sdk",
+        Path.home() / "Android" / "Sdk",
+        Path.home() / "Library" / "Android" / "sdk",
+    ]
+    for candidate in candidates:
+        if candidate and (Path(candidate) / "build-tools").is_dir():
+            return Path(candidate).resolve()
+    raise RuntimeError("Informe --sdk ou configure ANDROID_HOME com o caminho do Android SDK.")
+
+
+def newest(directory, prefix=""):
+    def version(path):
+        return tuple(map(int, re.findall(r"\d+", path.name)))
+
+    candidates = [path for path in directory.glob(prefix + "*") if path.is_dir() and version(path)]
+    if not candidates:
+        raise RuntimeError(f"Instale o componente do Android SDK em {directory}.")
+    return max(candidates, key=version)
+
+
+def java_tool(name):
+    found = shutil.which(name)
+    if found:
+        return found
+    if os.environ.get("JAVA_HOME"):
+        return tool(Path(os.environ["JAVA_HOME"]) / "bin", name)
+    raise RuntimeError(f"Instale um JDK 17 ou mais recente e disponibilize {name} no PATH.")
+
+
+def game_build_id(stream):
+    header = stream.read(64)
+    if len(header) != 64 or header[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", header, 18)[0] != 183:
+        raise RuntimeError("O jogo precisa conter a biblioteca Android ARM64 esperada.")
+    offset = struct.unpack_from("<Q", header, 32)[0]
+    size, count = struct.unpack_from("<HH", header, 54)
+    if size != 56 or count > 256:
+        raise RuntimeError("Cabeçalho ELF inválido.")
+    stream.seek(offset)
+    table = stream.read(size * count)
+    for kind, _, file_offset, _, _, length, _, _ in struct.iter_unpack("<II6Q", table):
+        if kind != 4 or length > 65536:
+            continue
+        stream.seek(file_offset)
+        notes = stream.read(length)
+        pos = 0
+        while pos + 12 <= len(notes):
+            name_len, value_len, note_type = struct.unpack_from("<III", notes, pos)
+            name_pos = pos + 12
+            value_pos = name_pos + ((name_len + 3) & ~3)
+            end = value_pos + value_len
+            if end > len(notes):
+                break
+            if note_type == 3 and notes[name_pos:name_pos + name_len].rstrip(b"\0") == b"GNU":
+                return notes[value_pos:end].hex()
+            pos = value_pos + ((value_len + 3) & ~3)
+    raise RuntimeError("Build ID do jogo não encontrado.")
+
+
+def check_game(apk, aapt):
+    metadata = execute(aapt, "dump", "badging", apk, capture=True)
+    if f"package: name='{PACKAGE}'" not in metadata:
+        raise RuntimeError(f"Selecione o APK de {PACKAGE}.")
+    with zipfile.ZipFile(apk) as archive:
+        if any(name.startswith(ASSETS) for name in archive.namelist()):
+            raise RuntimeError("Use o APK original guardado antes da instalação do mod.")
+        if NATIVE_GAME not in archive.namelist():
+            raise RuntimeError("O pacote não inclui o jogo ARM64 neste APK. A instalação dividida não é suportada.")
+        with archive.open(NATIVE_GAME) as stream:
+            build = game_build_id(stream)
+    if build != GAME_BUILD_ID or f"versionName='{GAME_VERSION}'" not in metadata:
+        raise RuntimeError(f"Esta edição do mod é compatível com o jogo {GAME_VERSION}; build encontrada: {build}.")
+
+
+def frida_gadget(override):
+    if override:
+        compressed = require(override).read_bytes()
+    else:
+        cache = LOCAL / GADGET_NAME
+        if cache.is_file():
+            compressed = cache.read_bytes()
+        else:
+            print("Baixando o Frida Gadget da distribuição oficial.", flush=True)
+            with urllib.request.urlopen(GADGET_URL, timeout=45) as response:
+                compressed = response.read(16 * 1024 * 1024)
+            if hashlib.sha256(compressed).hexdigest() != GADGET_SHA:
+                raise RuntimeError("O checksum do download do Frida Gadget não confere.")
+            LOCAL.mkdir(parents=True, exist_ok=True)
+            cache.write_bytes(compressed)
+    if hashlib.sha256(compressed).hexdigest() != GADGET_SHA:
+        raise RuntimeError(f"O checksum de {GADGET_NAME} não confere.")
+    return lzma.decompress(compressed)
+
+
+def dex_tools(sdk, build_tools, temp):
+    sdk_lib = sdk / "cmdline-tools" / "latest" / "lib"
+    if not sdk_lib.is_dir():
+        raise RuntimeError("Instale Android SDK Command-line Tools (latest).")
+    jars = []
+    for prefix in ("smali-dexlib2-", "guava-", "failureaccess-"):
+        matches = sorted(sdk_lib.rglob(prefix + "*.jar"))
+        if prefix != "failureaccess-" and not matches:
+            raise RuntimeError(f"Android SDK Command-line Tools não inclui {prefix.rstrip('-')}.")
+        if matches:
+            jars.append(str(matches[-1]))
+    classpath = os.pathsep.join(jars)
+    patch_classes = temp / "patch-classes"
+    patch_classes.mkdir()
+    execute(java_tool("javac"), "-encoding", "UTF-8", "-cp", classpath, "-d", patch_classes, ROOT / "PatchActivity.java")
+
+    android_jar = require(newest(sdk / "platforms", "android-") / "android.jar")
+    bootstrap_classes = temp / "bootstrap-classes"
+    bootstrap_classes.mkdir()
+    execute(java_tool("javac"), "-encoding", "UTF-8", "--release", "8", "-cp", android_jar, "-d", bootstrap_classes, BOOTSTRAP)
+    bootstrap_dex = temp / "bootstrap"
+    bootstrap_dex.mkdir()
+    compiled = require(bootstrap_classes / "mod/arizonacoop/Bootstrap.class")
+    execute(java_tool("java"), "-cp", require(build_tools / "lib/d8.jar"), "com.android.tools.r8.D8",
+            "--min-api", "32", "--lib", android_jar, "--output", bootstrap_dex, compiled)
+    return os.pathsep.join((str(patch_classes), classpath)), require(bootstrap_dex / "classes.dex")
+
+
+def copy_zip_entry(source, target, entry):
+    copied = zipfile.ZipInfo(entry.filename, entry.date_time)
+    copied.compress_type = entry.compress_type
+    copied.external_attr = entry.external_attr
+    with source.open(entry) as reader, target.open(copied, "w") as writer:
+        shutil.copyfileobj(reader, writer, 1024 * 1024)
+
+
+def patch_apk(source, unsigned, classpath, bootstrap, payload, temp):
+    with zipfile.ZipFile(source) as original, zipfile.ZipFile(unsigned, "w", compresslevel=1) as output:
+        entries = [info for info in original.infolist() if DEX_NAME.fullmatch(info.filename)]
+        if not entries:
+            raise RuntimeError("O APK não contém classes Android.")
+        patched = {}
+        for index, entry in enumerate(entries, start=1):
+            dex = temp / f"original-{index}.dex"
+            contents = original.read(entry)
+            is_v40 = contents.startswith(b"dex\n040\0")
+            # The SDK's dexlib parser accepts 039. Format 040 expands the identifier alphabet only.
+            dex.write_bytes(b"dex\n039\0" + contents[8:] if is_v40 else contents)
+            replacement = temp / f"patched-{index}.dex"
+            execute(java_tool("java"), "-cp", classpath, "PatchActivity", dex, replacement)
+            if replacement.exists():
+                if is_v40:
+                    # The DEX checksum and signature exclude the magic bytes.
+                    with replacement.open("r+b") as stream:
+                        stream.write(b"dex\n040\0")
+                patched[entry.filename] = replacement
+        if len(patched) != 1:
+            raise RuntimeError("Não foi encontrado exatamente um ponto de início do jogo.")
+        indices = [1 if entry.filename == "classes.dex" else int(entry.filename[7:-4]) for entry in entries]
+        if set(indices) != set(range(1, len(indices) + 1)):
+            raise RuntimeError("Sequência de arquivos DEX incompatível.")
+        for entry in original.infolist():
+            if SIGNATURE.fullmatch(entry.filename):
+                continue
+            if entry.filename in patched:
+                output.write(patched[entry.filename], entry.filename, compress_type=entry.compress_type)
+            else:
+                copy_zip_entry(original, output, entry)
+        output.write(bootstrap, f"classes{len(entries) + 1}.dex", compress_type=zipfile.ZIP_DEFLATED)
+        for name, data in payload.items():
+            output.writestr(ASSETS + name, data, compress_type=zipfile.ZIP_DEFLATED)
+
+
+def signing_key(args):
+    if args.keystore:
+        if not args.password_file:
+            raise RuntimeError("Informe --password-file para usar uma chave existente.")
+        return require(args.keystore), require(args.password_file), args.alias
+    if args.password_file or args.alias != "arizona-coop":
+        raise RuntimeError("Use --keystore junto com --password-file ou --alias.")
+    LOCAL.mkdir(parents=True, exist_ok=True)
+    key = LOCAL / "quest-signing.p12"
+    password = LOCAL / "quest-signing.pass"
+    if key.exists() != password.exists():
+        raise RuntimeError(f"Restaure a chave e a senha juntas em {LOCAL}; uma nova chave impediria atualizações.")
+    if not key.exists():
+        print("Criando uma chave local para esta e futuras versões do mod.", flush=True)
+        with os.fdopen(os.open(password, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w", encoding="ascii") as stream:
+            stream.write(secrets.token_urlsafe(32) + "\n")
+        try:
+            execute(java_tool("keytool"), "-genkeypair", "-storetype", "PKCS12", "-keystore", key,
+                    "-storepass:file", password, "-alias", args.alias, "-keyalg", "RSA", "-keysize", "2048",
+                    "-validity", "10000", "-dname", "CN=Arizona Coop Local")
+            key.chmod(0o600)
+        except (OSError, RuntimeError):
+            if not key.exists():
+                password.unlink()
+            raise
+    return key, password, args.alias
+
+
+def build(args):
+    sdk = sdk_root(args.sdk)
+    build_tools = newest(sdk / "build-tools")
+    source = require(args.apk.resolve())
+    destination = args.output.resolve()
+    if destination.exists() or destination == source:
+        raise RuntimeError("Escolha um arquivo de saída novo. O instalador preserva o APK fornecido.")
+    if not destination.parent.is_dir():
+        raise RuntimeError("O diretório de saída precisa existir.")
+    check_game(source, tool(build_tools, "aapt"))
+    config = {"interaction": {"type": "script", "path": "arizona-coop.js",
+                              "parameters": {"mode": "menu", "port": 12370}}}
+    payload = {
+        "libazhost.so": frida_gadget(args.gadget),
+        "libazhost.config.so": json.dumps(config).encode("utf-8"),
+        "arizona-coop.js": (ROOT / "arizona-coop.js").read_bytes(),
+    }
+    digest = hashlib.sha256()
+    for name, data in payload.items():
+        digest.update(hashlib.sha256(name.encode("ascii") + b"\0" + data).digest())
+    payload["payload.id"] = digest.hexdigest().encode("ascii")
+
+    signer = require(build_tools / "lib/apksigner.jar")
+    align = tool(build_tools, "zipalign")
+    with tempfile.TemporaryDirectory(prefix="arizona-coop-", dir=destination.parent) as directory:
+        temp = Path(directory)
+        unsigned = temp / "unaligned.apk"
+        aligned = temp / "aligned.apk"
+        signed = temp / "signed.apk"
+        classpath, bootstrap = dex_tools(sdk, build_tools, temp)
+        print("Montando o APK local. Isso pode demorar alguns minutos.", flush=True)
+        patch_apk(source, unsigned, classpath, bootstrap, payload, temp)
+        execute(align, "-P", "16", "-f", "4", unsigned, aligned)
+        unsigned.unlink()
+        key, password, alias = signing_key(args)
+        execute(java_tool("java"), "-jar", signer, "sign", "--ks", key, "--ks-key-alias", alias,
+                "--ks-pass", "file:" + str(password.resolve()), "--out", signed, aligned)
+        execute(java_tool("java"), "-jar", signer, "verify", signed)
+        execute(align, "-c", "-P", "16", "4", signed)
+        if destination.exists():
+            raise RuntimeError("Já existe um arquivo no caminho de saída.")
+        signed.replace(destination)
+    print(f"APK local verificado: {destination}")
+
+
+def adb_args(args):
+    if args.adb:
+        executable = require(args.adb)
+    else:
+        executable = shutil.which("adb") or tool(sdk_root(args.sdk) / "platform-tools", "adb")
+    return [executable, "-s", args.serial] if args.serial else [executable]
+
+
+def extract(args):
+    destination = args.output.resolve()
+    if destination.exists():
+        raise RuntimeError("Escolha um arquivo de saída novo para a cópia do jogo.")
+    adb = adb_args(args)
+    response = execute(*adb, "shell", "pm", "path", PACKAGE, capture=True)
+    paths = [line.removeprefix("package:").strip() for line in response.splitlines() if line.startswith("package:")]
+    if len(paths) != 1 or not paths[0].endswith("/base.apk"):
+        raise RuntimeError("A extração requer o jogo instalado como um APK único.")
+    with tempfile.TemporaryDirectory(prefix="arizona-coop-", dir=destination.parent) as directory:
+        pulled = Path(directory) / "base.apk"
+        execute(*adb, "pull", paths[0], pulled)
+        if destination.exists():
+            raise RuntimeError("Já existe um arquivo no caminho de saída.")
+        pulled.replace(destination)
+    print(f"Cópia local guardada em {destination}.")
+
+
+def install(args):
+    apk = require(args.apk.resolve())
+    with zipfile.ZipFile(apk) as archive:
+        if ASSETS + "payload.id" not in archive.namelist() or NATIVE_GAME not in archive.namelist():
+            raise RuntimeError("Selecione o APK gerado pelo comando build.")
+    adb = adb_args(args)
+    try:
+        message = execute(*adb, "install", "-r", apk, capture=True)
+        print(message.strip())
+    except RuntimeError as error:
+        if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in str(error):
+            raise RuntimeError("A cópia instalada usa outra assinatura. Nada foi desinstalado. "
+                               "Consulte a seção Primeira instalação no README.") from error
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sdk", type=Path, help="pasta do Android SDK")
+    parser.add_argument("--adb", type=Path, help="caminho alternativo para o adb")
+    parser.add_argument("--serial", help="serial exibido por adb devices")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    pull = sub.add_parser("extract", help="copiar o APK do Quest para o computador")
+    pull.add_argument("output", type=Path)
+    pull.set_defaults(action=extract)
+    make = sub.add_parser("build", help="gerar e assinar o APK modificado localmente")
+    make.add_argument("apk", type=Path)
+    make.add_argument("output", type=Path)
+    make.add_argument("--gadget", type=Path, help="usar o arquivo .xz oficial já baixado")
+    make.add_argument("--keystore", type=Path, help="usar a chave local de uma instalação anterior")
+    make.add_argument("--password-file", type=Path)
+    make.add_argument("--alias", default="arizona-coop")
+    make.set_defaults(action=build)
+    push = sub.add_parser("install", help="instalar o APK ou atualizar com a mesma assinatura")
+    push.add_argument("apk", type=Path)
+    push.set_defaults(action=install)
+
+    args = parser.parse_args()
+    try:
+        args.action(args)
+    except (OSError, RuntimeError, ValueError, struct.error, zipfile.BadZipFile) as error:
+        print(f"Erro: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

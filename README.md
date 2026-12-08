@@ -58,3 +58,5 @@ Pressione **F8** para abrir o menu do mod no PC.
 ## Estado dos testes
 
 O teste entre PC e Quest 2 confirmou a entrada dos dois jogadores na campanha. O lobby de quatro vagas recebeu três convidados simulados e enviou a fase selecionada. Ainda falta validar uma partida com quatro pessoas e uma partida Quest com Quest entre redes diferentes.
+
+No **Modo Horda**, um Quest 2 com o jogo **1.1.87484** criou a sala e iniciou **Canyon**. Um convidado de teste entrou pelo código, recebeu o mapa e abriu uma conexão TCP com o servidor da partida. Uma partida de Horda com dois jogadores reais segue pendente.

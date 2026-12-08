@@ -6,13 +6,23 @@ A edição Quest deste repositório é compatível com a versão **1.2676.85461*
 
 ## Instalação no Quest
 
-Você precisa de Python 3.10+, JDK 17+, Android SDK Platform-Tools, Android SDK Command-line Tools (latest), uma plataforma Android 32 ou mais recente e Build-Tools 35 ou mais recente. O instalador procura o SDK nos locais padrão e em `ANDROID_HOME`. Se necessário, passe `--sdk "caminho do SDK"` antes do comando. [Android Studio e SDK](https://developer.android.com/studio) · [Modo desenvolvedor e depuração USB no Quest](https://developers.meta.com/vr/documentation/android-apps/enable-developer-mode/)
+### Windows x64
 
-Baixe e extraia o código do repositório. Conecte o Quest por USB e autorize a depuração no visor. No Windows, abra `Instalar-no-Quest.cmd`. Você também pode abrir um terminal na pasta extraída e rodar o comando abaixo. No Linux ou macOS, troque `py -3` por `python3`.
+Baixe e extraia o código do repositório. Conecte o Quest por USB, autorize a depuração no visor e abra `Instalar-no-Quest.cmd`. Na primeira execução, o instalador baixa e configura Python, JDK e o Android SDK em `%LOCALAPPDATA%\ArizonaCoop\ferramentas`, sem precisar de administrador. Quando o Android SDK pedir, leia e aceite as licenças dos componentes para continuar. As ferramentas ficam disponíveis para as próximas execuções do instalador. [Modo desenvolvedor e depuração USB no Quest](https://developers.meta.com/vr/documentation/android-apps/enable-developer-mode/)
 
-```powershell
-py -3 quest/installer.py auto
+Para preparar apenas as ferramentas e instalar o mod mais tarde, rode `Instalar-no-Quest.cmd -SomenteDependencias` no Prompt de Comando. Se houver mais de um Quest conectado, informe `-Serial SERIAL`. Se já tiver o APK original, use `-Original "caminho do APK"`.
+
+### Linux, macOS e instalação manual
+
+Instale Python 3.10+, JDK 17+, Android SDK Platform-Tools, Android SDK Command-line Tools (latest), uma plataforma Android 32 ou mais recente e Build-Tools 35 ou mais recente. O instalador procura o SDK nos locais padrão e em `ANDROID_HOME`. Se necessário, passe `--sdk "caminho do SDK"` antes do comando. [Android Studio e SDK](https://developer.android.com/studio)
+
+```sh
+python3 quest/installer.py auto
 ```
+
+Na instalação manual pelo Windows, use `py -3` no lugar de `python3`.
+
+### O que o instalador faz
 
 O instalador extrai e verifica o APK original, guarda uma cópia no seu perfil, monta a versão com o mod e instala pelo ADB. Se você já guardou o APK original, informe `auto --original jogo-original.apk`. O instalador baixa e verifica o Frida Gadget 16.7.13. Em um computador sem internet, passe o arquivo oficial `.so.xz` com `--gadget`. [Frida Gadget](https://frida.re/docs/gadget/) · [Download oficial 16.7.13](https://github.com/frida/frida/releases/tag/16.7.13)
 

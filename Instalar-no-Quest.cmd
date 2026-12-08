@@ -1,5 +1,6 @@
 @echo off
-py -3 "%~dp0quest\installer.py" auto
+setlocal
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0quest\Instalar-no-Windows.ps1" %*
 set "INSTALL_RESULT=%ERRORLEVEL%"
 echo.
 pause

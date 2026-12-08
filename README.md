@@ -30,7 +30,9 @@ O instalador extrai e verifica o APK original, guarda uma cópia no seu perfil, 
 
 O Android exige a mesma assinatura para atualizar um aplicativo instalado. Na primeira instalação, o APK com mod tem uma assinatura diferente da versão da loja. O instalador confere se o jogo instalado é idêntico ao APK original guardado e pede que você digite `REMOVER` antes de desinstalá-lo. A desinstalação pode apagar os saves locais. Verifique se consegue restaurá-los antes de confirmar. A restauração do backup em nuvem na cópia assinada pelo instalador ainda não foi confirmada. [Assinatura de aplicativos Android](https://developer.android.com/studio/publish/app-signing#considerations) · [Backup em nuvem do Meta Quest](https://www.meta.com/help/quest/399621398228171/)
 
-Quando a instalação terminar, abra **Arizona Sunshine Remake** no Quest pela biblioteca ou em **Fontes desconhecidas**. O mod inicia junto com o jogo e aparece como **Multiplayer mod** no painel à direita. O computador pode ser desconectado após a instalação.
+O instalador renomeia temporariamente a pasta OBB, quando presente, antes de desinstalar o APK original. Ele restaura o nome da pasta depois de instalar o APK com o mod ou de tentar reinstalar o original em caso de falha.
+
+Quando o terminal mostrar **Instalação concluída**, abra **Arizona Sunshine Remake** no Quest pela biblioteca ou em **Fontes desconhecidas**. O mod inicia junto com o jogo e aparece como **Multiplayer mod** no painel à direita. O computador pode ser desconectado após a instalação.
 
 ### Atualização do mod
 

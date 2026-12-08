@@ -19,6 +19,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent
 PACKAGE = "com.vertigogames.azs1hd"
+OBB_ROOT = "/sdcard/Android/obb"
+OBB_BACKUP = PACKAGE + ".arizona-coop-backup"
 GAME_VERSION = "1.2676.85461"
 GAME_BUILD_ID = "26c79fb5536e6ae43d4bb09cd6fa44f9a847bd89"
 NATIVE_GAME = "lib/arm64-v8a/libil2cpp.so"
@@ -367,6 +369,39 @@ def connected_quest(args):
     raise RuntimeError("Conecte o Quest e autorize a depuração no visor. Confira o dispositivo com adb devices.")
 
 
+def obb_entries(adb):
+    try:
+        entries = execute(*adb, "shell", f"ls -1a {OBB_ROOT}", capture=True)
+    except RuntimeError:
+        parent = execute(*adb, "shell", "ls -1a /sdcard/Android", capture=True)
+        if "obb" in parent.splitlines():
+            raise
+        return []
+    return entries.splitlines()
+
+
+def restore_obb(adb, protected=False):
+    backup = f"{OBB_ROOT}/{OBB_BACKUP}"
+    original = f"{OBB_ROOT}/{PACKAGE}"
+    try:
+        entries = obb_entries(adb)
+        if OBB_BACKUP not in entries:
+            if protected:
+                raise RuntimeError("A pasta OBB protegida não foi encontrada.")
+            return
+        print("Restaurando a pasta OBB do jogo.", flush=True)
+        # A instalação pode ter criado uma pasta vazia para o pacote.
+        command = (f"test -d {backup} || exit 1; "
+                   f"if [ -e {original} ]; then rmdir {original} || exit 1; fi; "
+                   f"mv {backup} {original}")
+        execute(*adb, "shell", command, capture=True)
+        entries = obb_entries(adb)
+        if PACKAGE not in entries or OBB_BACKUP in entries:
+            raise RuntimeError("A pasta OBB não voltou ao caminho original.")
+    except (OSError, RuntimeError) as error:
+        raise RuntimeError(f"Falha ao restaurar o OBB. Confira {original} e {backup} no Quest.\n{error}") from error
+
+
 def replace_store_copy(adb, original, patched):
     print("A assinatura é diferente. Verificando o APK que está no Quest.", flush=True)
     path = installed_apk(adb)
@@ -384,16 +419,47 @@ def replace_store_copy(adb, original, patched):
     if installed_apk(adb) != path:
         raise RuntimeError("O jogo instalado mudou durante a confirmação. Execute o instalador novamente.")
 
-    execute(*adb, "uninstall", PACKAGE)
+    entries = obb_entries(adb)
+    if OBB_BACKUP in entries:
+        raise RuntimeError("Já existe uma pasta OBB de backup no Quest. Execute o instalador novamente para restaurá-la.")
+    has_obb = PACKAGE in entries
+    protected = False
+    failure = None
     try:
-        print(execute(*adb, "install", "-r", patched, capture=True).strip())
-    except (OSError, RuntimeError, KeyboardInterrupt) as error:
-        print("Falha ao instalar o mod. Tentando reinstalar o APK guardado.", file=sys.stderr, flush=True)
+        if has_obb:
+            print("Protegendo a pasta OBB do jogo.", flush=True)
+            source = f"{OBB_ROOT}/{PACKAGE}"
+            destination = f"{OBB_ROOT}/{OBB_BACKUP}"
+            command = f"test -d {source} && test ! -e {destination} && mv {source} {destination}"
+            execute(*adb, "shell", command, capture=True)
+            entries = obb_entries(adb)
+            if PACKAGE in entries or OBB_BACKUP not in entries:
+                raise RuntimeError("Não foi possível confirmar a proteção da pasta OBB.")
+            protected = True
+
+        print("Removendo o APK original.", flush=True)
+        execute(*adb, "uninstall", PACKAGE, capture=True)
+        print("Instalando o APK com o mod.", flush=True)
         try:
-            execute(*adb, "install", "-r", original)
-        except (OSError, RuntimeError) as restore_error:
-            raise RuntimeError(f"Falha ao reinstalar o original. A cópia está em {original}.\n{restore_error}") from error
-        raise RuntimeError("A instalação do mod falhou. O APK original foi reinstalado.") from error
+            execute(*adb, "install", "-r", patched, capture=True)
+        except (OSError, RuntimeError, KeyboardInterrupt) as error:
+            print("Falha ao instalar o mod. Tentando reinstalar o APK guardado.", file=sys.stderr, flush=True)
+            try:
+                execute(*adb, "install", "-r", original, capture=True)
+            except (OSError, RuntimeError) as restore_error:
+                raise RuntimeError(f"Falha ao reinstalar o original. A cópia está em {original}.\n{restore_error}") from error
+            raise RuntimeError("A instalação do mod falhou. O APK original foi reinstalado.") from error
+    except (OSError, RuntimeError, KeyboardInterrupt) as error:
+        failure = error
+        raise
+    finally:
+        if has_obb:
+            try:
+                restore_obb(adb, protected=protected)
+            except RuntimeError as restore_error:
+                if failure is not None and str(failure):
+                    raise RuntimeError(f"{failure}\n{restore_error}") from restore_error
+                raise
 
 
 def lock_installation(lock):
@@ -418,6 +484,7 @@ def auto_install(args):
     backup_dir.mkdir(parents=True, exist_ok=True)
     with (backup_dir / "instalacao.lock").open("a+b") as lock:
         lock_installation(lock)
+        restore_obb(adb)
         install_on_quest(args, adb, aapt, backup_dir)
     print("Instalação concluída. Abra Arizona Sunshine Remake no Quest.")
 
@@ -435,8 +502,9 @@ def install_on_quest(args, adb, aapt, backup_dir):
         patched = directory / "ArizonaCoop-Quest.apk"
         args.apk, args.output = original, patched
         build(args)
+        print("Instalando o mod no Quest.", flush=True)
         try:
-            print(execute(*adb, "install", "-r", patched, capture=True).strip())
+            execute(*adb, "install", "-r", patched, capture=True)
         except RuntimeError as error:
             if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" not in str(error):
                 raise

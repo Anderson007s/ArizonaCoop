@@ -52,7 +52,7 @@ internal sealed class RoomGuest : IDisposable
         var cancel = lifetime.Token;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
-        for (var version = 2; version >= 1; version--)
+        for (var version = 3; version >= 1; version--)
         {
             using var client = new TcpClient(AddressFamily.InterNetwork);
             await client.ConnectAsync(Host, RoomLobby.Port, deadline.Token).ConfigureAwait(false);
@@ -60,7 +60,7 @@ internal sealed class RoomGuest : IDisposable
             var request = Encoding.ASCII.GetBytes("AZ" + version + " " + pin + "\n");
             await stream.WriteAsync(request, 0, request.Length, deadline.Token).ConfigureAwait(false);
             var reply = (await Read(stream, 1, deadline.Token).ConfigureAwait(false))[0];
-            if (reply == 'I' && version == 2) continue;
+            if (reply == 'I' && version > 1) continue;
             if (reply != 'W') throw new IOException(reply == 'F' ? "Sala cheia." : "Codigo recusado.");
             Admitted = true;
             var signal = await Read(stream, 6, cancel).ConfigureAwait(false);
@@ -68,7 +68,7 @@ internal sealed class RoomGuest : IDisposable
                 port < 1024 || port == RoomLobby.Port)
                 throw new IOException("Resposta de partida invalida.");
             if (signal[0] == 'S') return new RoomLaunch(port, RoomLaunch.FirstScene);
-            if (signal[0] != 'L' || version != 2) throw new IOException("Resposta de partida invalida.");
+            if (signal[0] != 'L' || version < 2) throw new IOException("Resposta de partida invalida.");
 
             var size = Encoding.ASCII.GetString(await Read(stream, 2, cancel).ConfigureAwait(false));
             if (!int.TryParse(size, NumberStyles.None, CultureInfo.InvariantCulture, out var length) || length < 1 || length > 64)

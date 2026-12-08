@@ -1,6 +1,6 @@
 # ArizonaCoop
 
-Mod cooperativo para **Arizona Sunshine Remake** no Meta Quest e no PC. O menu inclui as 18 fases da campanha, de **Dead Man** e de **The Damned**, opções de dificuldade, **Continuar** e salas para até quatro jogadores.
+Mod cooperativo para **Arizona Sunshine Remake** no Meta Quest e no PC. O menu inclui as 18 fases da campanha e dos DLCs **Dead Man** e **The Damned**, os mapas do **Modo Horda** e salas para até quatro jogadores. Na campanha, é possível escolher a dificuldade ou continuar um save.
 
 A edição Quest deste repositório suporta as versões **1.2676.85461** e **1.1.87484** do jogo, Android ARM64, em APK único. O instalador verifica a compilação antes de gerar o arquivo. Use a sua própria cópia do jogo. O repositório distribui o código do mod e o instalador. O APK é montado no seu computador.
 
@@ -44,7 +44,7 @@ Se houver mais de um dispositivo conectado, use `py -3 quest/installer.py --seri
 
 ## Jogar com Quest ou PC
 
-Abra **Multiplayer mod**, escolha a campanha ou DLC e use **Continuar** ou escolha uma fase e a dificuldade. Compartilhe o código da sala. O lobby comporta o anfitrião e até três convidados. [Guia de multiplayer e redes diferentes](MULTIPLAYER.md)
+Abra **Multiplayer mod** para escolher a campanha ou DLC e continuar um save ou selecionar a fase e a dificuldade. Para jogar Horda, selecione **Modo Horda** e escolha um mapa. Compartilhe o código da sala com até três convidados. [Guia de multiplayer e redes diferentes](MULTIPLAYER.md)
 
 No PC, o plugin usa BepInEx para Unity IL2CPP. Com o jogo já preparado com BepInEx e o SDK .NET instalado, compile a partir dos arquivos locais do jogo.
 

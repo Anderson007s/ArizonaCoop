@@ -2,6 +2,8 @@
 
 Cada sala comporta de dois a quatro jogadores, contando o anfitrião. Escolha **Arizona Sunshine**, **Dead Man** ou **The Damned** no seletor do mod. Qualquer fase disponível na instalação pode ser selecionada. **Continuar** usa o último save da campanha ou DLC selecionada no aparelho do anfitrião. Para uma nova partida, escolha a fase e uma das quatro dificuldades. Os convidados recebem a fase escolhida quando o servidor inicia.
 
+Para jogar Horda, selecione **Modo Horda**, escolha um mapa e abra a sala. Os convidados entram com o mesmo tipo de código usado na campanha. Quando todos estiverem no lobby, o anfitrião seleciona **Iniciar Horda**. Atualize o mod em todos os aparelhos da sala.
+
 ## Quest com Quest
 
 1. Instale o mod uma vez em cada Quest seguindo o [guia de instalação](README.md#instalação-no-quest). O mod abre junto com o jogo.

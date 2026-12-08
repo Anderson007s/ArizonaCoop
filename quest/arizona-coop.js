@@ -3,6 +3,7 @@
 // ARM64 virtual addresses for each verified libil2cpp.so build.
 const GAME_BUILDS = new Map([
     ['26c79fb5536e6ae43d4bb09cd6fa44f9a847bd89', {
+        clientSystemSetup: 0x2257acc,
         startServer: 0x34bc984,
         startServerFromPeerToPeer: 0x34bdf4c,
         nextScene: 0x2268534,
@@ -12,6 +13,7 @@ const GAME_BUILDS = new Map([
         clientConfiguration: 0x68,
     }],
     ['1e8c8bd5bb53d902fa6eacda4861b195f50eea80', {
+        clientSystemSetup: 0x2273a30,
         startServer: 0x34fd41c,
         startServerFromPeerToPeer: 0x34fee3c,
         nextScene: 0x228292c,
@@ -25,6 +27,7 @@ const GAME_BUILDS = new Map([
 const FIRST_CAMPAIGN_SCENE = '01_Base';
 const ROOM_CAPACITY = 4;
 const validSceneToken = scene => /^[A-Za-z0-9_]{1,64}$/.test(scene);
+const isHordeScene = scene => scene.startsWith('Horde_');
 const listeners = [];
 let scheduled;
 let clearPending = () => {};
@@ -565,7 +568,8 @@ async function listenForRoom(host, pin, changed) {
         get playerCount() { return 1 + admitted().length; },
         canStart(scene) {
             const players = admitted();
-            return players.length > 0 && players.every(guest => guest.supportsScenes || scene === FIRST_CAMPAIGN_SCENE);
+            const minimum = isHordeScene(scene) ? 3 : scene === FIRST_CAMPAIGN_SCENE ? 1 : 2;
+            return players.length > 0 && players.every(guest => guest.version >= minimum);
         },
         close() {
             if (closed) return;
@@ -584,7 +588,7 @@ async function listenForRoom(host, pin, changed) {
             try {
                 const portCode = String(port).padStart(5, '0');
                 const results = await Promise.all(admitted().map(async guest => {
-                    const signal = guest.supportsScenes
+                    const signal = guest.version >= 2
                         ? 'L' + portCode + String(scene.length).padStart(2, '0') + scene
                         : 'S' + portCode;
                     try {
@@ -602,13 +606,13 @@ async function listenForRoom(host, pin, changed) {
             const request = fromBytes(await connection.input.readAll(11));
             clearTimeout(timeout);
             if (closed) return;
-            const supportsScenes = request === 'AZ2 ' + pin + '\n';
-            const valid = supportsScenes || request === 'AZ1 ' + pin + '\n';
+            const match = /^AZ([1-3]) (\d{6})\n$/.exec(request);
+            const valid = match && match[2] === pin;
             if (!valid || guests.size >= ROOM_CAPACITY - 1 || starting) {
                 await connection.output.writeAll(toBytes(valid ? 'F' : 'I'));
                 return;
             }
-            const guest = { connection, supportsScenes, ready: false };
+            const guest = { connection, version: Number(match[1]), ready: false };
             guests.set(connection, guest);
             pending.delete(connection);
             await connection.output.writeAll(toBytes('W'));
@@ -654,6 +658,17 @@ const campaignModes = [
     { id: 201, title: 'Dead Man' },
     { id: 202, title: 'The Damned' },
 ];
+const hordeMode = { id: 1000, title: 'Modo Horda' };
+const playableModes = [...campaignModes, hordeMode];
+const hordeMaps = new Map([
+    ['Horde_Canyon', 'Canyon'],
+    ['Horde_TrailerPark', 'Trailer Park'],
+    ['Horde_Undeadvalley', 'Undead Valley'],
+    ['Horde_OldMine', 'Old Mine'],
+]);
+const levelName = level => level.mode === hordeMode.id
+    ? hordeMaps.get(level.level) || level.level
+    : 'Fase ' + level.chapter;
 
 function campaignService(api) {
     const nil = ptr(0);
@@ -671,6 +686,9 @@ function campaignService(api) {
     const type = api.findClass('SerializableTO', 'Vertigo.AZS2', 'SaveTypeTO');
     const getSaveType = api.method(type, 'TryGetSaveTypeForGameMode', ['EGameplayGameModes', null]);
     const saveSystem = api.findClass('Client', 'Vertigo.AZS2.Client', 'ClientSaveGameSystem');
+    const sceneSwitcher = api.field(saveSystem, 'sceneSwitcherSystem');
+    const switcher = api.findClass('Client', 'Vertigo.AZS2.Client', 'ClientSceneSwitcherGameSystem');
+    const switchScene = api.method(switcher, 'TrySwitchScene', [0x0e, 0x02, 0x02]);
     const gameState = api.findClass('Client', 'Vertigo.AZS2.Client', 'GameStateTO');
     const saves = get(saveSystem, 'get_Savegames');
     const addSave = api.method(saveSystem, 'Add', ['SaveTypeTO']);
@@ -726,7 +744,7 @@ function campaignService(api) {
         }
         if (available.length) {
             levelsByMode.set(mode, available);
-            log('Fases de ' + campaignModes.find(campaign => campaign.id === mode).title + ': ' +
+            log('Fases de ' + playableModes.find(entry => entry.id === mode).title + ': ' +
                 available.map(level => level.level).join(', '));
         }
         return available;
@@ -773,19 +791,29 @@ function campaignService(api) {
     }
 
     function options(mode) {
-        const service = systemRoot ? api.target(systemRoot) : nil;
         const chapters = catalog(mode);
+        const service = systemRoot ? api.target(systemRoot) : nil;
+        if (mode === hordeMode.id) return { chapters, ready: !service.isNull() && chapters.length > 0 };
         if (service.isNull() || !chapters.length) return { chapters, ready: false };
         const recent = recentSave(service, mode, chapters);
         return { chapters, ready: true, resume: recent ? describeSave(recent, chapters) : undefined };
     }
 
     function start(selection) {
-        const service = systemRoot ? api.target(systemRoot) : nil;
-        if (service.isNull()) throw new Error('Os saves ainda não carregaram.');
         const chapter = catalog(selection.mode).find(entry => entry.level === selection.level);
         if (!chapter) throw new Error('A fase não está disponível nesta instalação.');
+        const service = systemRoot ? api.target(systemRoot) : nil;
+        if (selection.mode === hordeMode.id) {
+            const system = service.isNull() ? nil : api.fieldValue(sceneSwitcher, service);
+            const no = Memory.alloc(1).writeU8(0);
+            if (system.isNull() ||
+                !api.unbox(api.call(switchScene, system, [api.string(chapter.level), no, no])).readU8()) {
+                throw new Error('O jogo recusou o carregamento do mapa de Horda.');
+            }
+            return;
+        }
 
+        if (service.isNull()) throw new Error('Os saves ainda não carregaram.');
         const type = campaignSaveType(selection.mode);
         let save;
         if (selection.slot !== undefined) {
@@ -810,8 +838,8 @@ function campaignService(api) {
 
     return {
         options, start,
-        discover: () => campaignModes.forEach(mode => catalog(mode.id)),
-        hasScene: name => campaignModes.some(mode => catalog(mode.id).some(level => level.level === name)),
+        discover: () => playableModes.forEach(mode => catalog(mode.id)),
+        hasScene: name => playableModes.some(mode => catalog(mode.id).some(level => level.level === name)),
     };
 }
 
@@ -937,12 +965,12 @@ function installRoomMenu(api, config, campaign, startCampaign) {
     catch (error) { log('Leitura do laser indisponivel: ' + error.message); }
     let page = 'home', digits = '', status = '', job = null, target = null, launched = false;
     let hostRoom = null, hostRequest = null, addresses = [], addressIndex = 0;
-    let campaignChoices, campaignIndex = 0, chapterPage = 0, selection, launchedScene;
+    let campaignChoices, campaignIndex = 0, chapterPage = 0, selection, launchedScene, selectingHorde;
     let catalogDiscovered = false;
     const chaptersPerPage = 4;
     function chooseCampaign(resetPage = true) {
         try {
-            campaignChoices = campaign.options(campaignModes[campaignIndex].id);
+            campaignChoices = campaign.options(selectingHorde ? hordeMode.id : campaignModes[campaignIndex].id);
             if (resetPage) chapterPage = 0;
             change('campaign');
         } catch (error) {
@@ -953,7 +981,8 @@ function installRoomMenu(api, config, campaign, startCampaign) {
 
     function chooseLevel(chapter) {
         selection = { ...chapter, resume: false };
-        change('difficulty');
+        if (chapter.mode === hordeMode.id) hostSetup();
+        else change('difficulty');
     }
 
     function resumeCampaign() {
@@ -992,7 +1021,7 @@ function installRoomMenu(api, config, campaign, startCampaign) {
         }, 10000);
         try {
             let connection, version, reply;
-            for (version = 2; version >= 1; version--) {
+            for (version = 3; version >= 1; version--) {
                 connection = await Socket.connect({ family: 'ipv4', host: room.host, port: 12371 });
                 if (job !== request) { await connection.close(); return; }
                 request.connection = connection;
@@ -1013,7 +1042,7 @@ function installRoomMenu(api, config, campaign, startCampaign) {
                 throw new Error('Resposta de partida inválida.');
             let level = FIRST_CAMPAIGN_SCENE;
             if (message[0] === 'L') {
-                if (version !== 2) throw new Error('Resposta de partida inválida.');
+                if (version < 2) throw new Error('Resposta de partida inválida.');
                 const size = fromBytes(await connection.input.readAll(2));
                 const length = Number(size);
                 if (!/^\d{2}$/.test(size) || length < 1 || length > 64) throw new Error('Fase da sala inválida.');
@@ -1022,7 +1051,7 @@ function installRoomMenu(api, config, campaign, startCampaign) {
             }
             if (job !== request) return;
             target = { host: room.host, port, level };
-            change('waiting', 'Carregando campanha...');
+            change('waiting', 'Carregando partida...');
         } catch (error) {
             if (job === request) change('code', request.connection ? (error.partialData ? 'Sala encerrada.' : error.message) : 'Anfitrião inacessível. Confira a rede.');
         } finally {
@@ -1072,31 +1101,33 @@ function installRoomMenu(api, config, campaign, startCampaign) {
             ({ text, x, y, select, width, height, button: true, size: 26 });
         const title = label('MULTIPLAYER', 239, 42);
         if (page === 'home') {
-            return [title, button('Multiplayer mod', 97, () => chooseCampaign()),
-                button('Entrar em uma sala', 16, () => change('code')),
-                label(status || 'Aponte e aperte o gatilho', -109),
-                label('Analógico e A também funcionam', -160, 22)];
+            return [title, button('Multiplayer mod', 112, () => { selectingHorde = false; chooseCampaign(); }),
+                button(hordeMode.title, 32, () => { selectingHorde = true; chooseCampaign(); }),
+                button('Entrar em uma sala', -48, () => change('code')),
+                label(status || 'Aponte e aperte o gatilho', -136),
+                label('Analógico e A também funcionam', -184, 22)];
         }
         if (page === 'campaign') {
             const offset = chapterPage * chaptersPerPage;
             const resume = campaignChoices.resume;
             const chapters = campaignChoices.chapters.slice(offset, offset + chaptersPerPage);
-            return [label('CAMPANHA COOPERATIVA', 245, 29),
-                button(campaignModes[campaignIndex].title + '   ›', 175, () => {
+            return [label(selectingHorde ? 'MODO HORDA' : 'CAMPANHA COOPERATIVA', 245, 29),
+                ...(!selectingHorde ? [button(campaignModes[campaignIndex].title + '   ›', 175, () => {
                     campaignIndex = (campaignIndex + 1) % campaignModes.length;
                     chooseCampaign();
                 }, 0, 410, 55),
                 button(resume ? 'Continuar · Fase ' + resume.chapter : 'Continuar · Sem save', 106,
-                    resume ? resumeCampaign : null, 0, 410, 55),
+                    resume ? resumeCampaign : null, 0, 410, 55)] : []),
                 ...(chapters.length ? chapters.map((chapter, index) => button(
-                    'Fase ' + chapter.chapter, 32 - index * 61, campaignChoices.ready ? () => chooseLevel(chapter) : null,
+                    levelName(chapter), (selectingHorde ? 139 : 32) - index * 61,
+                    campaignChoices.ready ? () => chooseLevel(chapter) : null,
                     0, 400, 55)) : [label('Conteúdo indisponível nesta instalação.', -22)]),
                 button('Anteriores', -233, chapterPage > 0 ? () => {
                     chapterPage--;
                     change('campaign');
                 } : null, -139, 130),
                 button('Voltar', -233, () => change('home'), 0, 130),
-                button('Mais fases', -233, offset + chaptersPerPage < campaignChoices.chapters.length ? () => {
+                button(selectingHorde ? 'Mais mapas' : 'Mais fases', -233, offset + chaptersPerPage < campaignChoices.chapters.length ? () => {
                     chapterPage++;
                     change('campaign');
                 } : null, 139, 130)];
@@ -1110,8 +1141,9 @@ function installRoomMenu(api, config, campaign, startCampaign) {
                 button('Voltar', -223, () => chooseCampaign(false))];
         }
         if (page === 'hostSetup') {
-            const chapter = (selection.resume ? 'Continuar · ' : '') + 'Fase ' + selection.chapter;
-            return [title, label(chapter + ' · ' + campaignDifficulties[selection.difficulty], 174),
+            const chapter = (selection.resume ? 'Continuar · ' : '') + levelName(selection);
+            const details = selection.mode === hordeMode.id ? chapter : chapter + ' · ' + campaignDifficulties[selection.difficulty];
+            return [title, label(details, 174),
                 label('Endereço da sala', 120, 23),
                 ...(addresses.length ? [
                     button(addresses[addressIndex] + '   ›', 60, () => {
@@ -1121,16 +1153,18 @@ function installRoomMenu(api, config, campaign, startCampaign) {
                     button('Abrir sala', -18, createRoom),
                 ] : []),
                 label(status, -86, 23), button('Atualizar endereços', -150, hostSetup),
-                button('Voltar', -226, () => selection.resume ? chooseCampaign(false) : change('difficulty'))];
+                button('Voltar', -226, () => selection.resume || selectingHorde ? chooseCampaign(false) : change('difficulty'))];
         }
         if (page === 'hostLobby') {
+            const horde = selection.mode === hordeMode.id;
+            const details = playableModes.find(mode => mode.id === selection.mode).title + ' · ' + levelName(selection) +
+                (horde ? '' : ' · ' + campaignDifficulties[selection.difficulty]);
             return [title, ...(hostRoom ? [
                 label('Código da sala', 161),
                 label(hostRoom.code.replace(/-/g, '').match(/.{1,4}/g).join('  '), 105, 34),
                 label(hostRoom.playerCount + ' / ' + ROOM_CAPACITY + (hostRoom.playerCount > 1 ? '   Jogadores no lobby' : '   Aguardando convidados'), 45),
-                label(campaignModes.find(mode => mode.id === selection.mode).title +
-                    ' · Fase ' + selection.chapter + ' · ' + campaignDifficulties[selection.difficulty], -3, 21),
-                button('Iniciar campanha', -82, hostRoom.canStart(selection.level) ? () => {
+                label(details, -3, 21),
+                button(horde ? 'Iniciar Horda' : 'Iniciar campanha', -82, hostRoom.canStart(selection.level) ? () => {
                     if (hostRoom?.canStart(selection.level)) target = { hosting: true, level: selection.level, selection };
                 } : null),
                 label(status || (hostRoom.playerCount > 1 && !hostRoom.canStart(selection.level)
@@ -1520,26 +1554,6 @@ function options(parameters) {
     };
 }
 
-function withInitializedDomain(module, run) {
-    const native = (name, result, args) =>
-        new NativeFunction(module.getExportByName('il2cpp_' + name), result, args);
-    const count = Memory.alloc(Process.pointerSize);
-    count.writeU64(0);
-    // Both supported builds ignore the domain parameter and read the loaded assembly list.
-    const assemblies = native('domain_get_assemblies', 'pointer', ['pointer', 'pointer'])(ptr(0), count);
-    if (assemblies.isNull() || count.readU64().compare(0) === 0) return false;
-    const domain = native('domain_get', 'pointer', [])();
-    if (domain.isNull()) return false;
-    const current = native('thread_current', 'pointer', [])();
-    const attached = current.isNull() ? native('thread_attach', 'pointer', ['pointer'])(domain) : current;
-    if (attached.isNull()) return false;
-    try { run(); }
-    finally {
-        if (current.isNull()) native('thread_detach', 'void', ['pointer'])(attached);
-    }
-    return true;
-}
-
 function findAndroidIl2Cpp() {
     const libc = Process.getModuleByName('libc.so');
     const libdl = Process.getModuleByName('libdl.so');
@@ -1606,49 +1620,43 @@ rpc.exports = {
         active = true;
         log('Gadget script ' + stage + ' / ' + config.mode + '; waiting for IL2CPP');
         const deadline = Date.now() + 120000;
-        let module;
-        let game;
-        let reportedError;
-        function retry(reason) {
-            if (Date.now() < deadline) scheduled = setTimeout(attempt, 150);
-            else log('mod inactive: ' + reason);
+        function installHooks(module, game) {
+            try {
+                install(module, game, config);
+                log('Build ID verified; ' + config.mode + ' hooks installed');
+            } catch (error) {
+                while (listeners.length) listeners.pop().detach();
+                log('mod inactive: ' + (error.stack || error.message));
+            }
         }
         function attempt() {
             scheduled = undefined;
             if (!active) return;
             try {
+                const module = Process.findModuleByName('libil2cpp.so') || findAndroidIl2Cpp();
                 if (!module) {
-                    module = Process.findModuleByName('libil2cpp.so') || findAndroidIl2Cpp();
-                    if (!module) {
-                        retry('libil2cpp.so not found');
-                        return;
-                    }
-                    log('IL2CPP detected: ' + module.path);
-                }
-                if (!game) {
-                    const buildId = readBuildId(module);
-                    game = GAME_BUILDS.get(buildId);
-                    if (!game) throw new Error('Unsupported libil2cpp.so Build ID: ' + buildId);
-                }
-                const run = () => install(module, game, config);
-                if (config.mode === 'menu') {
-                    if (!withInitializedDomain(module, run)) {
-                        retry('IL2CPP domain not initialized');
-                        return;
-                    }
-                } else run();
-                log('Build ID verified; ' + config.mode + ' hooks installed');
-            } catch (error) {
-                while (listeners.length) listeners.pop().detach();
-                if (config.mode === 'menu' && Date.now() < deadline &&
-                    /access violation|Assembly indisponivel/.test(error.message)) {
-                    if (reportedError !== error.message) {
-                        reportedError = error.message;
-                        log('Waiting for IL2CPP: ' + (error.stack || error.message));
-                    }
-                    retry(error.message);
+                    if (Date.now() < deadline) scheduled = setTimeout(attempt, 150);
+                    else log('mod inactive: libil2cpp.so not found');
                     return;
                 }
+                log('IL2CPP detected: ' + module.path);
+                const buildId = readBuildId(module);
+                const game = GAME_BUILDS.get(buildId);
+                if (!game) {
+                    throw new Error('Unsupported libil2cpp.so Build ID: ' + buildId);
+                }
+                if (config.mode === 'menu') {
+                    // ClientGame.PreGameSystemsSetup runs on a managed thread before the save and scene systems are created.
+                    let started = false;
+                    listeners.push(Interceptor.attach(module.base.add(game.clientSystemSetup), {
+                        onEnter() {
+                            if (started) return;
+                            started = true;
+                            installHooks(module, game);
+                        },
+                    }));
+                } else installHooks(module, game);
+            } catch (error) {
                 log('mod inactive: ' + (error.stack || error.message));
             }
         }

@@ -16,14 +16,17 @@ internal sealed class RoomLobby : IDisposable
     private readonly string pin = RandomNumberGenerator.GetInt32(1000000).ToString("D6", CultureInfo.InvariantCulture);
     private readonly List<Guest> guests = new List<Guest>();
     public int PlayerCount => 1 + guests.Count;
-    public bool CanStart(string scene) => guests.Count != 0 &&
-        guests.TrueForAll(guest => guest.SupportsScenes || scene == RoomLaunch.FirstScene);
+    public bool CanStart(string scene)
+    {
+        var minimum = scene.StartsWith("Horde_", StringComparison.Ordinal) ? 3 : scene == RoomLaunch.FirstScene ? 1 : 2;
+        return guests.Count != 0 && guests.TrueForAll(guest => guest.Version >= minimum);
+    }
     public string Code { get; }
 
     private sealed class Guest
     {
         public TcpClient Client;
-        public bool SupportsScenes;
+        public int Version;
     }
 
     private sealed class Handshake
@@ -70,7 +73,7 @@ internal sealed class RoomLobby : IDisposable
         {
             var attempt = waiting[i];
             bool accepted = false;
-            bool supportsScenes = false;
+            int version = 0;
             try
             {
                 var socket = attempt.Client.Client;
@@ -83,9 +86,11 @@ internal sealed class RoomLobby : IDisposable
                         attempt.Length += read;
                         if (attempt.Length < attempt.Request.Length) continue;
                         var request = Encoding.ASCII.GetString(attempt.Request);
-                        supportsScenes = request == "AZ2 " + pin + "\n";
-                        var valid = supportsScenes || request == "AZ1 " + pin + "\n";
-                        var reply = valid ? (PlayerCount < Capacity ? 'W' : 'F') : 'I';
+                        var requestedVersion = request[2] - '0';
+                        if (requestedVersion >= 1 && requestedVersion <= 3 &&
+                            request == "AZ" + requestedVersion + " " + pin + "\n")
+                            version = requestedVersion;
+                        var reply = version == 0 ? 'I' : PlayerCount < Capacity ? 'W' : 'F';
                         Send(attempt.Client, reply.ToString());
                         accepted = reply == 'W';
                     }
@@ -95,7 +100,7 @@ internal sealed class RoomLobby : IDisposable
             waiting.RemoveAt(i);
             if (accepted)
             {
-                guests.Add(new Guest { Client = attempt.Client, SupportsScenes = supportsScenes });
+                guests.Add(new Guest { Client = attempt.Client, Version = version });
             }
             else attempt.Client.Dispose();
         }
@@ -111,7 +116,7 @@ internal sealed class RoomLobby : IDisposable
         {
             try
             {
-                Send(guest.Client, guest.SupportsScenes ? selectedScene : "S" + port);
+                Send(guest.Client, guest.Version >= 2 ? selectedScene : "S" + port);
                 delivered++;
                 guest.Client.Client.Shutdown(SocketShutdown.Send);
             }

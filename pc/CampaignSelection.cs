@@ -10,6 +10,15 @@ internal sealed class CampaignChapter
     internal string Scene { get; }
     internal int LevelId { get; }
     internal EGameplayGameModes Mode { get; }
+    internal bool IsHorde => Mode == EGameplayGameModes.Horde;
+    internal string Label => IsHorde ? Scene switch
+    {
+        "Horde_Canyon" => "Canyon",
+        "Horde_TrailerPark" => "Trailer Park",
+        "Horde_Undeadvalley" => "Undead Valley",
+        "Horde_OldMine" => "Old Mine",
+        _ => Scene,
+    } : "Fase " + Number;
 
     internal CampaignChapter(int number, string scene, int levelId, EGameplayGameModes mode)
     {
@@ -61,6 +70,8 @@ internal sealed class CampaignSelection
         foreach (var mode in Modes)
             foreach (var chapter in Chapters(mode))
                 if (chapter.Scene == scene) return true;
+        foreach (var map in Chapters(EGameplayGameModes.Horde))
+            if (map.Scene == scene) return true;
         return false;
     }
 
@@ -96,6 +107,13 @@ internal sealed class CampaignSelection
 
     internal void Start()
     {
+        if (Chapter.IsHorde)
+        {
+            var switcher = SaveSystem?.sceneSwitcherSystem;
+            if (switcher == null || !switcher.TrySwitchScene(Chapter.Scene, false, false))
+                throw new InvalidOperationException("O jogo recusou o carregamento do mapa de Horda.");
+            return;
+        }
         var service = SaveSystem ?? throw new InvalidOperationException("Os saves da campanha ainda não carregaram.");
         var saveType = SaveType(Chapter.Mode);
         GameStateTO save;

@@ -29,7 +29,7 @@ public sealed class RoomMenu : MonoBehaviour
     private CampaignChapter pendingChapter;
     private int chapterPage, campaignIndex;
     private const int ChaptersPerPage = 4;
-    private bool open, starting, seenGameplay;
+    private bool open, starting, seenGameplay, selectingHorde;
     private long deadline;
     private CursorLockMode previousLock;
     private bool previousCursor;
@@ -110,7 +110,7 @@ public sealed class RoomMenu : MonoBehaviour
     {
         if (starting)
         {
-            if (room != null) GUI.Label(new Rect(20, 20, 410, 42), "Preparando o servidor da campanha...");
+            if (room != null) GUI.Label(new Rect(20, 20, 410, 42), "Preparando o servidor da partida...");
             return;
         }
         if (Scene != null && !AtMenu) return;
@@ -142,7 +142,16 @@ public sealed class RoomMenu : MonoBehaviour
             {
                 if (GUILayout.Button("Endereco: " + addresses[addressIndex], GUILayout.Height(38)))
                     addressIndex = (addressIndex + 1) % addresses.Length;
-                if (GUILayout.Button("Multiplayer mod", GUILayout.Height(42))) OpenCampaign();
+                if (GUILayout.Button("Multiplayer mod", GUILayout.Height(42)))
+                {
+                    selectingHorde = false;
+                    OpenCampaign();
+                }
+                if (GUILayout.Button("Modo Horda", GUILayout.Height(42)))
+                {
+                    selectingHorde = true;
+                    OpenCampaign();
+                }
             }
             else
             {
@@ -156,12 +165,14 @@ public sealed class RoomMenu : MonoBehaviour
             GUILayout.TextField(room.Code);
             GUILayout.Label($"{room.PlayerCount} / {RoomLobby.Capacity}  |  " +
                 (room.PlayerCount > 1 ? "Jogadores no lobby" : "Esperando convidados"));
-            GUILayout.Label($"Fase {selection.Chapter.Number} | {CampaignSelection.Difficulties[(int)selection.Difficulty]}");
+            var chapter = selection.Chapter;
+            GUILayout.Label(chapter.IsHorde ? $"Modo Horda | {chapter.Label}" :
+                $"{chapter.Label} | {CampaignSelection.Difficulties[(int)selection.Difficulty]}");
             if (room.PlayerCount > 1 && !room.CanStart(selection.Chapter.Scene))
                 GUILayout.Label("O convidado precisa atualizar o mod.");
             if (!AtMenu) GUILayout.Label("Aguardando o menu principal do jogo.");
             GUI.enabled = room.CanStart(selection.Chapter.Scene) && AtMenu;
-            if (GUILayout.Button("Iniciar campanha", GUILayout.Height(42))) StartCampaign();
+            if (GUILayout.Button(chapter.IsHorde ? "Iniciar Horda" : "Iniciar campanha", GUILayout.Height(42))) StartCampaign();
             GUI.enabled = true;
             if (GUILayout.Button("Encerrar sala"))
             {
@@ -195,8 +206,9 @@ public sealed class RoomMenu : MonoBehaviour
     {
         try
         {
-            var catalog = CampaignSelection.Chapters(CampaignSelection.Modes[campaignIndex]);
-            resume = CampaignSelection.LatestSave(catalog);
+            var mode = selectingHorde ? EGameplayGameModes.Horde : CampaignSelection.Modes[campaignIndex];
+            var catalog = CampaignSelection.Chapters(mode);
+            resume = selectingHorde ? null : CampaignSelection.LatestSave(catalog);
             chapterPage = 0;
             chapters = catalog;
             pendingChapter = null;
@@ -221,30 +233,41 @@ public sealed class RoomMenu : MonoBehaviour
             return;
         }
 
-        GUILayout.Label("Campanha cooperativa");
-        if (GUILayout.Button(CampaignSelection.CampaignNames[campaignIndex] + "  ›", GUILayout.Height(34)))
+        GUILayout.Label(selectingHorde ? "Modo Horda" : "Campanha cooperativa");
+        if (!selectingHorde)
         {
-            campaignIndex = (campaignIndex + 1) % CampaignSelection.Modes.Length;
-            OpenCampaign();
-            return;
-        }
-        GUI.enabled = resume != null;
-        if (GUILayout.Button(resume == null ? "Continuar · Sem save" : "Continuar · Fase " + resume.Chapter.Number,
-            GUILayout.Height(35)))
-        {
-            selection = resume;
-            Create();
+            if (GUILayout.Button(CampaignSelection.CampaignNames[campaignIndex] + "  ›", GUILayout.Height(34)))
+            {
+                campaignIndex = (campaignIndex + 1) % CampaignSelection.Modes.Length;
+                OpenCampaign();
+                return;
+            }
+            GUI.enabled = resume != null;
+            if (GUILayout.Button(resume == null ? "Continuar · Sem save" : "Continuar · Fase " + resume.Chapter.Number,
+                GUILayout.Height(35)))
+            {
+                selection = resume;
+                Create();
+                GUI.enabled = true;
+                return;
+            }
             GUI.enabled = true;
-            return;
         }
-        GUI.enabled = true;
         var offset = chapterPage * ChaptersPerPage;
         if (chapters.Count == 0) GUILayout.Label("Conteúdo indisponível nesta instalação.");
         for (var i = offset; i < Math.Min(offset + ChaptersPerPage, chapters.Count); i++)
         {
             var chapter = chapters[i];
             GUI.enabled = CampaignSelection.SaveSystem != null;
-            if (GUILayout.Button("Fase " + chapter.Number, GUILayout.Height(32))) pendingChapter = chapter;
+            if (!GUILayout.Button(chapter.Label, GUILayout.Height(32))) continue;
+            GUI.enabled = true;
+            if (chapter.IsHorde)
+            {
+                selection = new CampaignSelection(chapter, default);
+                Create();
+                return;
+            }
+            pendingChapter = chapter;
         }
         GUILayout.BeginHorizontal();
         GUI.enabled = chapterPage > 0;
@@ -254,7 +277,7 @@ public sealed class RoomMenu : MonoBehaviour
         else
         {
             GUI.enabled = offset + ChaptersPerPage < chapters.Count;
-            if (GUILayout.Button("Mais fases")) chapterPage++;
+            if (GUILayout.Button(selectingHorde ? "Mais mapas" : "Mais fases")) chapterPage++;
         }
         GUI.enabled = true;
         GUILayout.EndHorizontal();
@@ -335,7 +358,7 @@ public sealed class RoomMenu : MonoBehaviour
             starting = false;
             CampaignRoom = false;
             JoinHost = null;
-            status = "Falha ao carregar campanha: " + error.Message;
+            status = "Falha ao carregar a partida: " + error.Message;
             ArizonaCoop.Report(status);
         }
     }

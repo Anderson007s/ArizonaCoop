@@ -55,6 +55,7 @@ public class ArizonaCoop : BasePlugin
             patches.PatchAll(typeof(CaptureCampaignSaves));
             patches.PatchAll(typeof(CampaignPlayerLimits));
             patches.PatchAll(typeof(TcpLatency));
+            FlatscreenInput.Install(patches);
             patches.PatchAll(typeof(ArizonaCoop));
             Log.LogInfo("Multiplayer mod ativo. F8 abre o menu de salas.");
             return;
@@ -96,6 +97,52 @@ public class ArizonaCoop : BasePlugin
         logger.LogInfo($"Conector de jogo configurado para {host}:{port}.");
     }
     internal static void Report(string message) => logger.LogInfo(message);
+
+    private static class FlatscreenInput
+    {
+        private static bool restoreCapture;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern int ShowCursor(bool show);
+
+        internal static void Install(Harmony patches)
+        {
+            var assembly = Array.Find(AppDomain.CurrentDomain.GetAssemblies(),
+                candidate => candidate.GetName().Name == "ASRemakeFlat");
+            var flatscreen = assembly?.GetType("ASRemakeFlat.FlatScreen");
+            if (flatscreen == null || AccessTools.Field(flatscreen, "_captured")?.FieldType != typeof(bool)) return;
+            var update = AccessTools.Method(flatscreen, "Update");
+            if (update == null) return;
+            var synchronize = new HarmonyMethod(typeof(FlatscreenInput), nameof(SynchronizeCapture));
+            patches.Patch(update, prefix: synchronize, postfix: synchronize);
+            var menuKey = AccessTools.Method(flatscreen, "UpdateMenuKey");
+            if (menuKey != null)
+                patches.Patch(menuKey, prefix: new HarmonyMethod(typeof(FlatscreenInput), nameof(AllowMenuKey)));
+        }
+
+        // Flatscreen moves the native pointer to the center whenever its capture flag is set.
+        private static void SynchronizeCapture(ref bool ____captured)
+        {
+            if (RoomMenu.HasInput && ____captured)
+            {
+                ____captured = false;
+                restoreCapture = true;
+                ShowCursor(true);
+            }
+            else if (!RoomMenu.HasInput && restoreCapture)
+            {
+                if (!____captured)
+                {
+                    ____captured = true;
+                    ShowCursor(false);
+                }
+                restoreCapture = false;
+            }
+        }
+
+        private static bool AllowMenuKey() => !RoomMenu.HasInput;
+    }
+
 
     [HarmonyPatch(typeof(ClientSceneManager), "HideOverlayAndFadeIn")]
     private static class MenuScene

@@ -44,7 +44,7 @@ Se houver mais de um dispositivo conectado, use `py -3 quest/installer.py --seri
 
 ## Jogar com Quest ou PC
 
-Abra **Multiplayer mod** para escolher a campanha ou DLC e continuar um save ou selecionar a fase e a dificuldade. Para jogar Horda, selecione **Modo Horda** e escolha um mapa. Compartilhe o código da sala com até três convidados. [Guia de multiplayer e redes diferentes](MULTIPLAYER.md)
+Abra **Multiplayer mod** para escolher a campanha ou DLC e continuar um save ou selecionar a fase e a dificuldade. Para jogar Horda, selecione **Modo Horda** e escolha um mapa. Compartilhe o código da sala com até três convidados. [Tutorial para jogar online em duas redes com Tailscale](MULTIPLAYER.md#jogar-online-em-duas-redes-com-tailscale)
 
 No PC, o plugin usa BepInEx para Unity IL2CPP. Com o jogo já preparado com BepInEx e o SDK .NET instalado, compile a partir dos arquivos locais do jogo.
 
@@ -53,7 +53,7 @@ No PC, o plugin usa BepInEx para Unity IL2CPP. Com o jogo já preparado com BepI
 .\pc\Jogar.ps1 -Game "D:\Jogos\Arizona Sunshine Remake"
 ```
 
-Pressione **F8** para abrir o menu do mod no PC.
+Pressione **F8** para abrir o menu do mod no PC. Clique com o mouse ou navegue com **Tab**, **Shift+Tab** e **↑/↓**. Use **Enter** para selecionar e **Esc** para fechar.
 
 ## Estado dos testes
 

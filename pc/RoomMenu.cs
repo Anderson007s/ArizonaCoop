@@ -17,6 +17,7 @@ public sealed class RoomMenu : MonoBehaviour
     internal static IPAddress InitialHost;
     internal static string JoinHost;
     internal static ushort JoinPort;
+    internal static bool HasInput { get; private set; }
     private RoomGuest guest;
     private string invite = "";
     private bool admittedReported, startReported;
@@ -34,6 +35,10 @@ public sealed class RoomMenu : MonoBehaviour
     private CursorLockMode previousLock;
     private bool previousCursor;
     private bool ownsCursor;
+    private readonly List<string> focusableControls = new List<string>();
+    private string focusedControl, keyboardActivation;
+    private bool focusPending;
+    private const string InviteField = "invite-code";
 
     public RoomMenu(IntPtr pointer) : base(pointer) { }
 
@@ -45,8 +50,7 @@ public sealed class RoomMenu : MonoBehaviour
         {
             invite = InitialCode;
             InitialCode = null;
-            open = true;
-            RefreshAddresses();
+            Open();
             Join();
         }
         CheckGuest();
@@ -58,9 +62,8 @@ public sealed class RoomMenu : MonoBehaviour
         }
         if ((Scene == null || AtMenu) && !starting && Input.GetKeyDown(KeyCode.F8))
         {
-            open = !open;
-            SetCursor(open);
-            if (open) RefreshAddresses();
+            if (open) ClosePanel();
+            else Open();
         }
 
         if (room != null)
@@ -101,9 +104,14 @@ public sealed class RoomMenu : MonoBehaviour
         if (!starting && Scene != null && !AtMenu)
         {
             if (room != null) CloseRoom("Sala encerrada ao sair do menu.");
-            if (ownsCursor) SetCursor(false);
-            open = false;
+            if (open) ClosePanel();
         }
+    }
+
+    public void LateUpdate()
+    {
+        if (open && !starting && (Scene == null || AtMenu))
+            SetCursor(true);
     }
 
     public void OnGUI()
@@ -119,14 +127,20 @@ public sealed class RoomMenu : MonoBehaviour
             if (GUI.Button(new Rect(20, 20, 240, 42), "Multiplayer mod  [F8]")) Open();
             return;
         }
+        var guiEvent = Event.current;
+        var repainting = guiEvent.type == EventType.Repaint;
+        if (repainting) focusableControls.Clear();
+        if (HandleMenuKey(guiEvent)) return;
+
         float width = Math.Min(470, Screen.width - 24);
         GUILayout.BeginArea(new Rect(12, 12, width, Math.Min(410, Screen.height - 24)), GUI.skin.box);
         GUILayout.Label("Arizona Sunshine  /  Multiplayer");
+        GUILayout.Label("Tab ou ↑/↓ para navegar · Enter para selecionar · Esc para fechar");
         if (guest != null)
         {
             GUILayout.Label(guest.StartSignal.IsCompletedSuccessfully ? "Anfitriao iniciou. Aguardando o jogo do PC." :
                 guest.Admitted ? "Na sala  |  Aguardando o anfitriao" : "Entrando na sala...");
-            if (GUILayout.Button("Sair da sala")) LeaveGuest();
+            if (PanelButton("Sair da sala")) LeaveGuest();
         }
         else if (room == null && chapters != null)
         {
@@ -135,19 +149,21 @@ public sealed class RoomMenu : MonoBehaviour
         else if (room == null)
         {
             GUILayout.Label("Entrar com codigo");
+            NameControl(InviteField);
             invite = GUILayout.TextField(invite, 24);
-            if (GUILayout.Button("Entrar na sala", GUILayout.Height(38))) Join();
+            var joinClicked = PanelButton("Entrar na sala", GUILayout.Height(38));
+            if (joinClicked || keyboardActivation == InviteField) Join();
 
             if (addresses.Length > 0)
             {
-                if (GUILayout.Button("Endereco: " + addresses[addressIndex], GUILayout.Height(38)))
+                if (PanelButton("Endereco: " + addresses[addressIndex], "host-address", GUILayout.Height(38)))
                     addressIndex = (addressIndex + 1) % addresses.Length;
-                if (GUILayout.Button("Multiplayer mod", GUILayout.Height(42)))
+                if (PanelButton("Multiplayer mod", GUILayout.Height(42)))
                 {
                     selectingHorde = false;
                     OpenCampaign();
                 }
-                if (GUILayout.Button("Modo Horda", GUILayout.Height(42)))
+                if (PanelButton("Modo Horda", GUILayout.Height(42)))
                 {
                     selectingHorde = true;
                     OpenCampaign();
@@ -156,12 +172,13 @@ public sealed class RoomMenu : MonoBehaviour
             else
             {
                 GUILayout.Label("Conecte o PC a LAN ou ao Tailscale.");
-                if (GUILayout.Button("Atualizar enderecos")) RefreshAddresses();
+                if (PanelButton("Atualizar enderecos")) RefreshAddresses();
             }
         }
         else
         {
             GUILayout.Label("Codigo da sala");
+            NameControl("room-code");
             GUILayout.TextField(room.Code);
             GUILayout.Label($"{room.PlayerCount} / {RoomLobby.Capacity}  |  " +
                 (room.PlayerCount > 1 ? "Jogadores no lobby" : "Esperando convidados"));
@@ -172,26 +189,101 @@ public sealed class RoomMenu : MonoBehaviour
                 GUILayout.Label("O convidado precisa atualizar o mod.");
             if (!AtMenu) GUILayout.Label("Aguardando o menu principal do jogo.");
             GUI.enabled = room.CanStart(selection.Chapter.Scene) && AtMenu;
-            if (GUILayout.Button(chapter.IsHorde ? "Iniciar Horda" : "Iniciar campanha", GUILayout.Height(42))) StartCampaign();
+            if (PanelButton(chapter.IsHorde ? "Iniciar Horda" : "Iniciar campanha", GUILayout.Height(42))) StartCampaign();
             GUI.enabled = true;
-            if (GUILayout.Button("Encerrar sala"))
+            if (PanelButton("Encerrar sala"))
             {
                 CloseRoom("");
                 OpenCampaign();
             }
         }
         if (status.Length > 0) GUILayout.Label(status);
-        if (GUILayout.Button("Fechar painel"))
-        {
-            open = false;
-            SetCursor(false);
-        }
+        if (PanelButton("Fechar painel")) ClosePanel();
         GUILayout.EndArea();
+
+        if (repainting && open && focusableControls.Count > 0)
+        {
+            if (!focusableControls.Contains(focusedControl))
+            {
+                focusedControl = focusableControls[0];
+                focusPending = true;
+            }
+            if (focusPending)
+            {
+                GUI.FocusControl(focusedControl);
+                focusPending = false;
+            }
+        }
+        keyboardActivation = null;
+    }
+
+    private bool HandleMenuKey(Event guiEvent)
+    {
+        if (guiEvent.type != EventType.KeyDown) return false;
+        var key = guiEvent.keyCode;
+        if (key == KeyCode.Escape)
+        {
+            guiEvent.Use();
+            ClosePanel();
+            return true;
+        }
+        if (focusableControls.Count == 0) return false;
+
+        var actualFocus = GUI.GetNameOfFocusedControl();
+        if (!focusPending && focusableControls.Contains(actualFocus)) focusedControl = actualFocus;
+        if (key == KeyCode.Tab || key == KeyCode.UpArrow || key == KeyCode.DownArrow)
+        {
+            var step = key == KeyCode.UpArrow || (key == KeyCode.Tab && guiEvent.shift) ? -1 : 1;
+            var index = focusableControls.IndexOf(focusedControl);
+            focusedControl = focusableControls[(index + step + focusableControls.Count) % focusableControls.Count];
+            focusPending = true;
+            guiEvent.Use();
+        }
+        else if (key == KeyCode.Return || key == KeyCode.KeypadEnter)
+        {
+            keyboardActivation = focusedControl;
+            guiEvent.Use();
+        }
+        return false;
+    }
+
+    private void NameControl(string name)
+    {
+        GUI.SetNextControlName(name);
+        if (GUI.enabled && Event.current.type == EventType.Repaint) focusableControls.Add(name);
+    }
+
+    private bool PanelButton(string label, params GUILayoutOption[] options) => PanelButton(label, label, options);
+
+    private bool PanelButton(string label, string name, params GUILayoutOption[] options)
+    {
+        NameControl(name);
+        var background = GUI.backgroundColor;
+        if (GUI.enabled && focusedControl == name) GUI.backgroundColor = new Color(0.55f, 0.8f, 1f);
+        var clicked = GUILayout.Button(label, options);
+        GUI.backgroundColor = background;
+        if (clicked)
+        {
+            focusedControl = name;
+            focusPending = true;
+        }
+        return GUI.enabled && (clicked || keyboardActivation == name);
+    }
+
+    private void ClosePanel()
+    {
+        open = false;
+        SetCursor(false);
+        focusableControls.Clear();
+        focusedControl = null;
+        keyboardActivation = null;
+        focusPending = false;
     }
 
     private void Open()
     {
         open = true;
+        focusPending = true;
         RefreshAddresses();
         SetCursor(true);
     }
@@ -224,26 +316,26 @@ public sealed class RoomMenu : MonoBehaviour
             GUILayout.Label("Dificuldade — Fase " + pendingChapter.Number);
             for (var difficulty = 0; difficulty < CampaignSelection.Difficulties.Length; difficulty++)
             {
-                if (!GUILayout.Button(CampaignSelection.Difficulties[difficulty], GUILayout.Height(34))) continue;
+                if (!PanelButton(CampaignSelection.Difficulties[difficulty], GUILayout.Height(34))) continue;
                 selection = new CampaignSelection(pendingChapter, (EGameplayDifficulty)difficulty);
                 Create();
                 return;
             }
-            if (GUILayout.Button("Voltar")) pendingChapter = null;
+            if (PanelButton("Voltar")) pendingChapter = null;
             return;
         }
 
         GUILayout.Label(selectingHorde ? "Modo Horda" : "Campanha cooperativa");
         if (!selectingHorde)
         {
-            if (GUILayout.Button(CampaignSelection.CampaignNames[campaignIndex] + "  ›", GUILayout.Height(34)))
+            if (PanelButton(CampaignSelection.CampaignNames[campaignIndex] + "  ›", "campaign", GUILayout.Height(34)))
             {
                 campaignIndex = (campaignIndex + 1) % CampaignSelection.Modes.Length;
                 OpenCampaign();
                 return;
             }
             GUI.enabled = resume != null;
-            if (GUILayout.Button(resume == null ? "Continuar · Sem save" : "Continuar · Fase " + resume.Chapter.Number,
+            if (PanelButton(resume == null ? "Continuar · Sem save" : "Continuar · Fase " + resume.Chapter.Number,
                 GUILayout.Height(35)))
             {
                 selection = resume;
@@ -259,7 +351,7 @@ public sealed class RoomMenu : MonoBehaviour
         {
             var chapter = chapters[i];
             GUI.enabled = CampaignSelection.SaveSystem != null;
-            if (!GUILayout.Button(chapter.Label, GUILayout.Height(32))) continue;
+            if (!PanelButton(chapter.Label, GUILayout.Height(32))) continue;
             GUI.enabled = true;
             if (chapter.IsHorde)
             {
@@ -271,13 +363,13 @@ public sealed class RoomMenu : MonoBehaviour
         }
         GUILayout.BeginHorizontal();
         GUI.enabled = chapterPage > 0;
-        if (GUILayout.Button("Anteriores")) chapterPage--;
+        if (PanelButton("Anteriores")) chapterPage--;
         GUI.enabled = true;
-        if (GUILayout.Button("Voltar")) chapters = null;
+        if (PanelButton("Voltar")) chapters = null;
         else
         {
             GUI.enabled = offset + ChaptersPerPage < chapters.Count;
-            if (GUILayout.Button(selectingHorde ? "Mais mapas" : "Mais fases")) chapterPage++;
+            if (PanelButton(selectingHorde ? "Mais mapas" : "Mais fases")) chapterPage++;
         }
         GUI.enabled = true;
         GUILayout.EndHorizontal();
@@ -415,6 +507,7 @@ public sealed class RoomMenu : MonoBehaviour
             Cursor.visible = show || previousCursor;
         }
         ownsCursor = show;
+        HasInput = show;
     }
 
     public void OnDestroy()

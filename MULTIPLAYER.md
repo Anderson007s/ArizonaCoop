@@ -24,3 +24,21 @@ Conecte os dois aparelhos à mesma rede Tailscale e escolha o endereço `100.x.x
 O lobby usa TCP 12371. A campanha usa TCP e UDP 12370 por padrão. Para redes diferentes, permita essas portas pela política do Tailscale e, se o anfitrião for Windows, pelo firewall do PC. O Tailscale pode encaminhar o tráfego por relay quando a conexão direta entre as redes falhar. [Conexões do Tailscale](https://tailscale.com/docs/reference/connection-types)
 
 `pc/Build.ps1 -Game <pasta-do-jogo>` compila e instala o plugin do PC.
+
+## Tailscale integrado no Quest (experimental)
+
+O APK experimental inclui o Tailscale como um processo separado no Quest. Abra **Tailscale experimental → Abrir login** para cadastrar o aparelho `arizona-quest` no navegador. Quando o painel mostrar **Conectado**, use o endereço `100.x.x.x` ao criar a sala. O PC entra pelo código com o cliente Tailscale do Windows conectado.
+
+Para contas em redes Tailscale diferentes, abra **Convidar amigo** no lobby do Quest. No painel **Máquinas** do navegador, compartilhe `arizona-quest` com o convidado. Ele aceita o convite com a própria conta e entra pelo código de 16 dígitos. [Compartilhamento de dispositivos no Tailscale](https://tailscale.com/docs/features/sharing)
+
+Para montar o APK experimental, compile o executável PIE para Android ARM64 com Go e o Clang do NDK. Defina `CC` como o caminho do compilador `aarch64-linux-android29-clang` do NDK.
+
+```sh
+cd experimental/tailscale
+GOOS=android GOARCH=arm64 CGO_ENABLED=1 go build -trimpath -buildmode=pie -o /tmp/libaztailscale_helper.so .
+cd ../..
+python3 quest/installer.py build jogo-original.apk ArizonaCoop-Quest-Tailscale.apk \
+  --tailscale-helper /tmp/libaztailscale_helper.so
+```
+
+No teste com o Quest no 4G e o PC na rede de casa, um convidado de teste entrou pelo relay de São Paulo, recebeu `01_Base` e abriu a conexão TCP da partida. O cliente real do PC também entrou na sala e recebeu o início da campanha. Nessa tentativa o Quest fechou durante a coleta de memória do Unity na troca de fase. A versão seguinte moveu o Tailscale para um processo separado, foi instalada no Quest por USB e o processo chegou ao login no teste isolado. Falta repetir a partida com dois jogadores reais nessa versão. Para o próximo teste, abra o Steam antes do jogo no PC e mantenha o Quest no 4G com o USB conectado para acompanhar os logs.

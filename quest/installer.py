@@ -26,6 +26,7 @@ GAME_BUILDS = {
     112989: ("1.1.87484", "1e8c8bd5bb53d902fa6eacda4861b195f50eea80"),
 }
 NATIVE_GAME = "lib/arm64-v8a/libil2cpp.so"
+NATIVE_TAILSCALE = "lib/arm64-v8a/libaztailscale_helper.so"
 ASSETS = "assets/arizona_coop/"
 FRIDA = "16.7.13"
 GADGET_NAME = f"frida-gadget-{FRIDA}-android-arm64.so.xz"
@@ -195,9 +196,9 @@ def dex_tools(sdk, build_tools, temp):
             "-cp", android_jar, "-d", bootstrap_classes, BOOTSTRAP)
     bootstrap_dex = temp / "bootstrap"
     bootstrap_dex.mkdir()
-    compiled = require(bootstrap_classes / "mod/arizonacoop/Bootstrap.class")
+    compiled = sorted((bootstrap_classes / "mod/arizonacoop").glob("Bootstrap*.class"))
     execute(java_tool("java"), "-cp", require(build_tools / "lib/d8.jar"), "com.android.tools.r8.D8",
-            "--min-api", "32", "--lib", android_jar, "--output", bootstrap_dex, compiled)
+            "--min-api", "32", "--lib", android_jar, "--output", bootstrap_dex, *compiled)
     return os.pathsep.join((str(patch_classes), classpath)), require(bootstrap_dex / "classes.dex")
 
 
@@ -209,7 +210,7 @@ def copy_zip_entry(source, target, entry):
         shutil.copyfileobj(reader, writer, 1024 * 1024)
 
 
-def patch_apk(source, unsigned, classpath, bootstrap, payload, temp):
+def patch_apk(source, unsigned, classpath, bootstrap, payload, temp, helper=None):
     with zipfile.ZipFile(source) as original, zipfile.ZipFile(unsigned, "w", compresslevel=1) as output:
         entries = [info for info in original.infolist() if DEX_NAME.fullmatch(info.filename)]
         if not entries:
@@ -244,6 +245,8 @@ def patch_apk(source, unsigned, classpath, bootstrap, payload, temp):
         output.write(bootstrap, f"classes{len(entries) + 1}.dex", compress_type=zipfile.ZIP_DEFLATED)
         for name, data in payload.items():
             output.writestr(ASSETS + name, data, compress_type=zipfile.ZIP_DEFLATED)
+        if helper is not None:
+            output.write(helper, NATIVE_TAILSCALE, compress_type=zipfile.ZIP_STORED)
 
 
 def signing_key(args):
@@ -288,9 +291,19 @@ def build(args):
                               "parameters": {"mode": "menu", "port": 12370}}}
     payload = {
         "libazhost.so": frida_gadget(args.gadget),
-        "libazhost.config.so": json.dumps(config).encode("utf-8"),
         "arizona-coop.js": (ROOT / "arizona-coop.js").read_bytes(),
     }
+    helper = None
+    if args.tailscale_helper:
+        helper = require(args.tailscale_helper)
+        with helper.open("rb") as stream:
+            header = stream.read(64)
+        if (len(header) != 64 or header[:6] != b"\x7fELF\x02\x01" or
+                struct.unpack_from("<HH", header, 16) != (3, 183) or
+                struct.unpack_from("<Q", header, 24)[0] == 0):
+            raise RuntimeError("O processo Tailscale precisa ser um executável PIE Android ARM64.")
+        config["interaction"]["parameters"]["embeddedTailscale"] = True
+    payload["libazhost.config.so"] = json.dumps(config).encode("utf-8")
     digest = hashlib.sha256()
     for name, data in payload.items():
         digest.update(hashlib.sha256(name.encode("ascii") + b"\0" + data).digest())
@@ -305,7 +318,7 @@ def build(args):
         signed = temp / "signed.apk"
         classpath, bootstrap = dex_tools(sdk, build_tools, temp)
         print("Montando o APK local. Isso pode demorar alguns minutos.", flush=True)
-        patch_apk(source, unsigned, classpath, bootstrap, payload, temp)
+        patch_apk(source, unsigned, classpath, bootstrap, payload, temp, helper)
         execute(align, "-P", "16", "-f", "4", unsigned, aligned)
         unsigned.unlink()
         key, password, alias = signing_key(args)
@@ -579,8 +592,9 @@ def install_on_quest(args, adb, aapt, backup_dir):
             replace_store_copy(adb, original, patched)
 
 
-def add_signing_options(parser):
+def add_build_options(parser):
     parser.add_argument("--gadget", type=Path, help="usar o arquivo .xz oficial já baixado")
+    parser.add_argument("--tailscale-helper", type=Path, help="incluir o executável experimental do Tailscale")
     parser.add_argument("--keystore", type=Path, help="usar a chave local de uma instalação anterior")
     parser.add_argument("--password-file", type=Path)
     parser.add_argument("--alias", default="arizona-coop")
@@ -595,7 +609,7 @@ def main():
 
     auto = sub.add_parser("auto", help="guardar o original, montar e instalar o mod em um passo")
     auto.add_argument("--original", type=Path, help="usar um APK original já salvo")
-    add_signing_options(auto)
+    add_build_options(auto)
     auto.set_defaults(action=auto_install)
     pull = sub.add_parser("extract", help="copiar o APK do Quest para o computador")
     pull.add_argument("output", type=Path)
@@ -603,7 +617,7 @@ def main():
     make = sub.add_parser("build", help="gerar e assinar o APK modificado localmente")
     make.add_argument("apk", type=Path)
     make.add_argument("output", type=Path)
-    add_signing_options(make)
+    add_build_options(make)
     make.set_defaults(action=build)
     push = sub.add_parser("install", help="instalar o APK ou atualizar com a mesma assinatura")
     push.add_argument("apk", type=Path)

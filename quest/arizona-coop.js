@@ -506,6 +506,55 @@ function privateIPv4(host) {
         (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
 }
 
+function tailscaleIPv4(host) {
+    const [first, second] = host.split('.').map(Number);
+    return first === 100 && second >= 64 && second <= 127;
+}
+
+function embeddedTransport() {
+    const libc = Process.getModuleByName('libc.so');
+    const getenv = new NativeFunction(libc.getExportByName('getenv'), 'pointer', ['pointer']);
+    const path = getenv(Memory.allocUtf8String('ARIZONA_COOP_PAYLOAD_DIR'));
+    if (path.isNull()) throw new Error('O processo do Tailscale não está disponível.');
+    const directory = path.readUtf8String();
+    function requestFile(name, value) {
+        const request = new File(directory + '/' + name, 'w');
+        try { request.write(value); }
+        finally { request.close(); }
+    }
+    async function exchange(data) {
+        const connection = await Socket.connect({ family: 'unix', path: directory + '/ts.sock' });
+        try {
+            await connection.output.writeAll(toBytes(JSON.stringify(data)));
+            const length = new DataView(await connection.input.readAll(4)).getUint32(0);
+            if (length > 4096) throw new Error('Resposta do Tailscale excedeu o limite.');
+            const result = JSON.parse(fromBytes(await connection.input.readAll(length)));
+            if (result.error) throw new Error(result.error);
+            return result;
+        } finally {
+            await connection.close();
+        }
+    }
+    let queue = Promise.resolve();
+    function call(action, fields = {}) {
+        const pending = queue.then(() => exchange({ action, ...fields }));
+        queue = pending.catch(() => {});
+        return pending;
+    }
+    requestFile('tailscale-start', 'start');
+    return {
+        status: () => call('status'),
+        host: port => call('host', { port }),
+        join: peer => call('join', { peer }),
+        stop: () => call('stop'),
+        openPage(url) {
+            if (!url.startsWith('https://login.tailscale.com/') || url.length > 4096)
+                throw new Error('Endereço do Tailscale inválido.');
+            requestFile('tailscale-browser', url);
+        },
+    };
+}
+
 function decodeRoom(code) {
     if (!/^\d{16}$/.test(code)) throw new Error('Digite os 16 digitos do codigo.');
     const ip = Number(code.slice(0, 10));
@@ -556,7 +605,7 @@ function encodeRoom(host, pin) {
 const toBytes = value => Array.from(value, character => character.charCodeAt(0));
 const fromBytes = value => String.fromCharCode(...new Uint8Array(value));
 
-async function listenForRoom(host, pin, changed) {
+async function listenForRoom(host, pin, changed, advertised = host) {
     const listener = await Socket.listen({ family: 'ipv4', host, port: 12371, backlog: 8 });
     const pending = new Set();
     const guests = new Map();
@@ -564,7 +613,7 @@ async function listenForRoom(host, pin, changed) {
     const closeConnection = connection => connection.close().catch(() => {});
     const admitted = () => [...guests.values()].filter(guest => guest.ready);
     const room = {
-        code: encodeRoom(host, pin),
+        code: encodeRoom(advertised, pin),
         get playerCount() { return 1 + admitted().length; },
         canStart(scene) {
             const players = admitted();
@@ -967,7 +1016,68 @@ function installRoomMenu(api, config, campaign, startCampaign) {
     let hostRoom = null, hostRequest = null, addresses = [], addressIndex = 0;
     let campaignChoices, campaignIndex = 0, chapterPage = 0, selection, launchedScene, selectingHorde;
     let catalogDiscovered = false;
+    let tunnel, tunnelState, tunnelRole, tunnelPoll, tunnelStart;
+    let tunnelStatusPending = false, tunnelStatusRetries = 0;
     const chaptersPerPage = 4;
+    function stopTunnel(role) {
+        if (tunnelRole === role) {
+            tunnelRole = undefined;
+            tunnel.stop().catch(error => log('Falha ao encerrar sala Tailscale: ' + error.message));
+        }
+    }
+    async function refreshTunnel() {
+        if (!tunnel || tunnelStatusPending) return;
+        tunnelStatusPending = true;
+        const current = tunnel;
+        const previous = tunnelState;
+        let next;
+        try {
+            next = await current.status();
+            tunnelStatusRetries = 0;
+        } catch (error) {
+            if (!previous && ++tunnelStatusRetries <= 5) return;
+            next = { error: error.message };
+        } finally {
+            tunnelStatusPending = false;
+        }
+        if (tunnel !== current) return;
+        tunnelState = next;
+        if (tunnelState.state !== previous?.state && tunnelState.state)
+            log('Tailscale integrado: ' + tunnelState.state);
+        if (tunnelState.error && tunnelState.error !== previous?.error)
+            log('Falha no Tailscale: ' + tunnelState.error);
+        if (page === 'tailscale' && (tunnelState.state !== previous?.state || tunnelState.ip !== previous?.ip ||
+            tunnelState.authUrl !== previous?.authUrl || tunnelState.error !== previous?.error)) dirty = true;
+    }
+    function closeTunnel() {
+        if (tunnelStart !== undefined) clearImmediate(tunnelStart);
+        tunnelStart = undefined;
+        if (!tunnel) return;
+        clearInterval(tunnelPoll);
+        if (tunnelRole) stopTunnel(tunnelRole);
+        tunnel = undefined;
+        tunnelRole = undefined;
+    }
+    function tailscalePage() {
+        change('tailscale');
+        if ((tunnel && !tunnelState?.error) || tunnelStart !== undefined) return;
+        if (tunnel) closeTunnel();
+        tunnelState = undefined;
+        tunnelStatusRetries = 0;
+        tunnelStart = setImmediate(() => {
+            tunnelStart = undefined;
+            try {
+                tunnel = embeddedTransport();
+                refreshTunnel();
+                tunnelPoll = setInterval(refreshTunnel, 1200);
+            } catch (error) {
+                tunnelState = { error: error.message };
+                if (page === 'tailscale') dirty = true;
+                log('Falha no Tailscale: ' + error.message);
+            }
+        });
+    }
+    const tailIP = () => tunnelState?.state === 'Running' ? tunnelState.ip : undefined;
     function chooseCampaign(resetPage = true) {
         try {
             campaignChoices = campaign.options(selectingHorde ? hordeMode.id : campaignModes[campaignIndex].id);
@@ -993,6 +1103,7 @@ function installRoomMenu(api, config, campaign, startCampaign) {
         hostRequest = null;
         if (hostRoom) hostRoom.close();
         hostRoom = null;
+        stopTunnel('host');
     };
     const change = (view, message = '') => {
         if (view !== page) stickIndex = -1;
@@ -1000,11 +1111,12 @@ function installRoomMenu(api, config, campaign, startCampaign) {
         status = message;
         dirty = true;
     };
-    const clearJob = () => {
+    const clearJob = (keepTunnel = false) => {
         if (!job) return;
         clearTimeout(job.timeout);
         if (job.connection) job.connection.close().catch(() => {});
         job = null;
+        if (!keepTunnel) stopTunnel('guest');
     };
 
     async function join() {
@@ -1020,9 +1132,16 @@ function installRoomMenu(api, config, campaign, startCampaign) {
             change('code', 'Sem resposta. Confira o codigo e a VPN.');
         }, 10000);
         try {
+            let proxy;
+            if (tailIP() && tailscaleIPv4(room.host)) {
+                tunnelRole = 'guest';
+                proxy = await tunnel.join(room.host);
+                if (job !== request) return;
+            }
+            const host = proxy ? '127.0.0.1' : room.host;
             let connection, version, reply;
             for (version = 3; version >= 1; version--) {
-                connection = await Socket.connect({ family: 'ipv4', host: room.host, port: 12371 });
+                connection = await Socket.connect({ family: 'ipv4', host, port: proxy ? proxy.lobbyPort : 12371 });
                 if (job !== request) { await connection.close(); return; }
                 request.connection = connection;
                 await connection.output.writeAll(toBytes('AZ' + version + ' ' + room.pin + '\n'));
@@ -1040,6 +1159,7 @@ function installRoomMenu(api, config, campaign, startCampaign) {
             const port = Number(message.slice(1));
             if (!/^[LS]\d{5}$/.test(message) || port < 1024 || port > 65535 || port === 12371)
                 throw new Error('Resposta de partida inválida.');
+            if (proxy && port !== 12370) throw new Error('O Tailscale integrado requer a porta padrão da partida.');
             let level = FIRST_CAMPAIGN_SCENE;
             if (message[0] === 'L') {
                 if (version < 2) throw new Error('Resposta de partida inválida.');
@@ -1050,18 +1170,19 @@ function installRoomMenu(api, config, campaign, startCampaign) {
                 if (!validSceneToken(level)) throw new Error('Fase da sala inválida.');
             }
             if (job !== request) return;
-            target = { host: room.host, port, level };
+            target = { host, port: proxy ? proxy.gamePort : port, level };
             change('waiting', 'Carregando partida...');
         } catch (error) {
             if (job === request) change('code', request.connection ? (error.partialData ? 'Sala encerrada.' : error.message) : 'Anfitrião inacessível. Confira a rede.');
         } finally {
-            if (job === request) clearJob();
+            if (job === request) clearJob(Boolean(target));
         }
     }
 
     function hostSetup() {
         try {
             addresses = config.advertise ? [config.advertise] : localRoomAddresses();
+            if (tailIP() && !addresses.includes(tailIP())) addresses.unshift(tailIP());
             addressIndex = 0;
             change('hostSetup', addresses.length ? '' : 'Conecte a VPN ou o Wi-Fi.');
         } catch (error) {
@@ -1076,13 +1197,20 @@ function installRoomMenu(api, config, campaign, startCampaign) {
         hostRequest = request;
         change('hostLobby', 'Abrindo sala...');
         try {
-            const room = await listenForRoom(addresses[addressIndex], newRoomPin(), error => {
+            const advertised = addresses[addressIndex];
+            const embedded = advertised === tailIP();
+            if (embedded) {
+                tunnelRole = 'host';
+                await tunnel.host(config.gamePort);
+                if (hostRequest !== request) return;
+            }
+            const room = await listenForRoom(embedded ? '127.0.0.1' : advertised, newRoomPin(), error => {
                 if (error && hostRequest === request) {
                     stopHosting();
                     if (!launched) change('hostSetup', error);
                 }
                 dirty = true;
-            });
+            }, advertised);
             if (hostRequest !== request) { room.close(); return; }
             hostRoom = room;
             change('hostLobby');
@@ -1104,8 +1232,20 @@ function installRoomMenu(api, config, campaign, startCampaign) {
             return [title, button('Multiplayer mod', 112, () => { selectingHorde = false; chooseCampaign(); }),
                 button(hordeMode.title, 32, () => { selectingHorde = true; chooseCampaign(); }),
                 button('Entrar em uma sala', -48, () => change('code')),
-                label(status || 'Aponte e aperte o gatilho', -136),
-                label('Analógico e A também funcionam', -184, 22)];
+                ...(config.embeddedTailscale ? [button('Tailscale experimental', -128, tailscalePage),
+                    label(status || 'Aponte e aperte o gatilho', -211, 22)] :
+                    [label(status || 'Aponte e aperte o gatilho', -136),
+                        label('Analógico e A também funcionam', -184, 22)])];
+        }
+        if (page === 'tailscale') {
+            const message = tunnelState?.error || (tailIP() ? 'Conectado · ' + tailIP() :
+                tunnelState?.authUrl ? 'Entre na sua rede Tailscale.' :
+                tunnelState?.state === 'NeedsMachineAuth' ? 'Aguarde a aprovação do dispositivo.' : 'Conectando ao Tailscale...');
+            return [label('TAILSCALE', 239, 34), label(message, 110, 22),
+                ...(tunnelState?.authUrl ? [button('Abrir login', 0, () => {
+                    try { tunnel.openPage(tunnelState.authUrl); }
+                    catch (error) { tunnelState.error = error.message; dirty = true; }
+                })] : []), button('Voltar', -220, () => change('home'))];
         }
         if (page === 'campaign') {
             const offset = chapterPage * chaptersPerPage;
@@ -1157,8 +1297,10 @@ function installRoomMenu(api, config, campaign, startCampaign) {
         }
         if (page === 'hostLobby') {
             const horde = selection.mode === hordeMode.id;
+            const canInvite = hostRoom && tunnelRole === 'host';
             const details = playableModes.find(mode => mode.id === selection.mode).title + ' · ' + levelName(selection) +
                 (horde ? '' : ' · ' + campaignDifficulties[selection.difficulty]);
+            const endRoom = () => { stopHosting(); chooseCampaign(false); };
             return [title, ...(hostRoom ? [
                 label('Código da sala', 161),
                 label(hostRoom.code.replace(/-/g, '').match(/.{1,4}/g).join('  '), 105, 34),
@@ -1170,7 +1312,15 @@ function installRoomMenu(api, config, campaign, startCampaign) {
                 label(status || (hostRoom.playerCount > 1 && !hostRoom.canStart(selection.level)
                     ? 'O convidado precisa atualizar o mod.' : ''), -139, 22),
             ] : [label(status, 100)]),
-                button('Encerrar sala', -228, () => { stopHosting(); chooseCampaign(false); })];
+                ...(canInvite ? [button('Convidar amigo', -228, () => {
+                    try {
+                        tunnel.openPage('https://login.tailscale.com/admin/machines');
+                        change('hostLobby', 'No navegador, compartilhe arizona-quest.');
+                    } catch (error) {
+                        change('hostLobby', error.message);
+                    }
+                }, -102, 194), button('Encerrar sala', -228, endRoom, 102, 194)] :
+                    [button('Encerrar sala', -228, endRoom)])];
         }
         if (page === 'code') {
             const code = digits.padEnd(16, '_').match(/.{4}/g).join('  ');
@@ -1421,6 +1571,7 @@ function installRoomMenu(api, config, campaign, startCampaign) {
             if (!config.leftMenu && now < config.launchDeadline) return;
             launched = false;
             stopHosting();
+            stopTunnel('guest');
             config.host = undefined;
             config.hosting = false;
             config.campaignRoom = false;
@@ -1438,6 +1589,7 @@ function installRoomMenu(api, config, campaign, startCampaign) {
                 launched = true;
                 config.launchDeadline = now + 120000;
             } catch (error) {
+                if (!endpoint.hosting) stopTunnel('guest');
                 config.host = undefined;
                 config.hosting = false;
                 config.campaignRoom = false;
@@ -1523,6 +1675,7 @@ function installRoomMenu(api, config, campaign, startCampaign) {
             try { removePanel(); } catch (_) {}
             clearJob();
             stopHosting();
+            closeTunnel();
         }
     }
     listeners.push(Interceptor.attach(render, { onLeave: update }));
@@ -1530,6 +1683,7 @@ function installRoomMenu(api, config, campaign, startCampaign) {
     listeners.push({ detach() {
         clearJob();
         stopHosting();
+        closeTunnel();
         if (sceneRoot) api.free(sceneRoot);
         removePanel();
     } });
@@ -1549,6 +1703,7 @@ function options(parameters) {
     if (mode === 'client' && !privateIPv4(host)) throw new Error('Use a private LAN or VPN IPv4 address');
     return {
         mode, host: mode === 'menu' ? undefined : host, port, gamePort: port, advertise: parameters.advertise,
+        embeddedTailscale: mode === 'menu' && parameters.embeddedTailscale === true,
         campaign: mode !== 'menu' && parameters.campaign === true,
         directSession: mode === 'menu' || parameters.directSession === true,
     };
